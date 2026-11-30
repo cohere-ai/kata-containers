@@ -10,7 +10,8 @@
 //
 
 #[cfg(feature = "init-data")]
-use std::{os::unix::fs::FileTypeExt, path::Path};
+use std::os::unix::fs::FileTypeExt;
+use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 use async_compression::tokio::bufread::GzipDecoder;
@@ -50,14 +51,13 @@ const INITDATA_PREFIX_DISK_VDX: &str = "vd";
 const INITDATA_PREFIX_DISK_SDX: &str = "sd";
 
 #[cfg(not(feature = "init-data"))]
-async fn detect_initdata_device(logger: &Logger) -> Result<Option<String>> {
+async fn detect_initdata_device(logger: &Logger, _dev_dir: &Path) -> Result<Option<String>> {
     debug!(logger, "Initdata is disabled");
     Ok(None)
 }
 
 #[cfg(feature = "init-data")]
-async fn detect_initdata_device(logger: &Logger) -> Result<Option<String>> {
-    let dev_dir = Path::new("/dev");
+async fn detect_initdata_device(logger: &Logger, dev_dir: &Path) -> Result<Option<String>> {
     let mut read_dir = tokio::fs::read_dir(dev_dir).await?;
     while let Some(entry) = read_dir.next_entry().await? {
         let filename = entry.file_name();
@@ -129,8 +129,16 @@ pub async fn initialize_initdata(
     logger: &Logger,
     required: bool,
 ) -> Result<Option<InitdataReturnValue>> {
+    initialize_initdata_in(logger, Path::new("/dev"), required).await
+}
+
+async fn initialize_initdata_in(
+    logger: &Logger,
+    dev_dir: &Path,
+    required: bool,
+) -> Result<Option<InitdataReturnValue>> {
     let logger = logger.new(o!("subsystem" => "initdata"));
-    let Some(initdata_device) = detect_initdata_device(&logger).await? else {
+    let Some(initdata_device) = detect_initdata_device(&logger, dev_dir).await? else {
         if required {
             bail!("Initdata device not found, but agent.require_initdata is set");
         }
@@ -191,7 +199,7 @@ pub async fn initialize_initdata(
 
 #[cfg(test)]
 mod tests {
-    use crate::initdata::read_initdata;
+    use crate::initdata::{initialize_initdata_in, read_initdata};
 
     const INITDATA_IMG_PATH: &str = "testdata/initdata.img";
     const INITDATA_PLAINTEXT: &[u8] = b"some content";
@@ -200,5 +208,32 @@ mod tests {
     async fn parse_initdata() {
         let initdata = read_initdata(INITDATA_IMG_PATH).await.unwrap();
         assert_eq!(initdata, INITDATA_PLAINTEXT);
+    }
+
+    #[tokio::test]
+    async fn missing_device_fails_when_required() {
+        let logger = slog::Logger::root(slog::Discard, slog::o!());
+        let dev_dir = tempfile::tempdir().unwrap();
+
+        let err = initialize_initdata_in(&logger, dev_dir.path(), true)
+            .await
+            .err()
+            .expect("missing initdata device must fail when required");
+        assert!(
+            err.to_string().contains("agent.require_initdata"),
+            "unexpected error: {}",
+            err
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_device_is_skipped_when_not_required() {
+        let logger = slog::Logger::root(slog::Discard, slog::o!());
+        let dev_dir = tempfile::tempdir().unwrap();
+
+        let res = initialize_initdata_in(&logger, dev_dir.path(), false)
+            .await
+            .unwrap();
+        assert!(res.is_none());
     }
 }
