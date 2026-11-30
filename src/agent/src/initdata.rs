@@ -125,9 +125,15 @@ pub struct InitdataReturnValue {
     pub _policy: Option<String>,
 }
 
-pub async fn initialize_initdata(logger: &Logger) -> Result<Option<InitdataReturnValue>> {
+pub async fn initialize_initdata(
+    logger: &Logger,
+    required: bool,
+) -> Result<Option<InitdataReturnValue>> {
     let logger = logger.new(o!("subsystem" => "initdata"));
     let Some(initdata_device) = detect_initdata_device(&logger).await? else {
+        if required {
+            bail!("Initdata device not found, but agent.require_initdata is set");
+        }
         info!(
             logger,
             "Initdata device not found, skip initdata initialization"

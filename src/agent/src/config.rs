@@ -35,6 +35,10 @@ const CONFIG_FILE: &str = "agent.config_file";
 const GUEST_COMPONENTS_REST_API_OPTION: &str = "agent.guest_components_rest_api";
 const GUEST_COMPONENTS_PROCS_OPTION: &str = "agent.guest_components_procs";
 const SECURE_STORAGE_INTEGRITY_OPTION: &str = "agent.secure_storage_integrity";
+// The host sets MRCONFIGID and attaches the initdata disk independently, so a
+// guest that boots without initdata would attest with a pinned MRCONFIGID it
+// never applied.
+const REQUIRE_INITDATA_OPTION: &str = "agent.require_initdata";
 
 // Configure the proxy settings for HTTPS requests in the guest,
 // to solve the problem of not being able to access the specified image in some cases.
@@ -146,6 +150,7 @@ pub struct AgentConfig {
     pub guest_components_rest_api: GuestComponentsFeatures,
     pub guest_components_procs: GuestComponentsProcs,
     pub secure_storage_integrity: bool,
+    pub require_initdata: bool,
     #[cfg(feature = "agent-policy")]
     pub policy_file: String,
     pub mem_agent: Option<MemAgentConfig>,
@@ -179,6 +184,7 @@ pub struct AgentConfigBuilder {
     pub guest_components_rest_api: Option<GuestComponentsFeatures>,
     pub guest_components_procs: Option<GuestComponentsProcs>,
     pub secure_storage_integrity: Option<bool>,
+    pub require_initdata: Option<bool>,
     #[cfg(feature = "agent-policy")]
     pub policy_file: Option<String>,
     pub mem_agent_enable: Option<bool>,
@@ -275,6 +281,7 @@ impl Default for AgentConfig {
             guest_components_rest_api: GuestComponentsFeatures::default(),
             guest_components_procs: GuestComponentsProcs::default(),
             secure_storage_integrity: true,
+            require_initdata: false,
             #[cfg(feature = "agent-policy")]
             policy_file: String::from(""),
             mem_agent: None,
@@ -320,6 +327,7 @@ impl FromStr for AgentConfig {
         );
         config_override!(agent_config_builder, agent_config, guest_components_procs);
         config_override!(agent_config_builder, agent_config, secure_storage_integrity);
+        config_override!(agent_config_builder, agent_config, require_initdata);
 
         #[cfg(feature = "agent-policy")]
         config_override!(agent_config_builder, agent_config, policy_file);
@@ -560,6 +568,12 @@ impl AgentConfig {
                 param,
                 SECURE_STORAGE_INTEGRITY_OPTION,
                 config.secure_storage_integrity,
+                get_bool_value
+            );
+            parse_cmdline_param!(
+                param,
+                REQUIRE_INITDATA_OPTION,
+                config.require_initdata,
                 get_bool_value
             );
 
@@ -907,6 +921,7 @@ mod tests {
             guest_components_rest_api: GuestComponentsFeatures,
             guest_components_procs: GuestComponentsProcs,
             secure_storage_integrity: bool,
+            require_initdata: bool,
             #[cfg(feature = "agent-policy")]
             policy_file: &'a str,
             mem_agent: Option<MemAgentConfig>,
@@ -930,6 +945,7 @@ mod tests {
                     guest_components_rest_api: GuestComponentsFeatures::default(),
                     guest_components_procs: GuestComponentsProcs::default(),
                     secure_storage_integrity: true,
+                    require_initdata: false,
                     #[cfg(feature = "agent-policy")]
                     policy_file: "",
                     mem_agent: None,
@@ -1324,6 +1340,16 @@ mod tests {
                 ..Default::default()
             },
             TestData {
+                contents: "agent.require_initdata=true",
+                require_initdata: true,
+                ..Default::default()
+            },
+            TestData {
+                contents: "agent.require_initdata=false",
+                require_initdata: false,
+                ..Default::default()
+            },
+            TestData {
                 contents: "",
                 secure_storage_integrity: true,
                 ..Default::default()
@@ -1456,6 +1482,7 @@ mod tests {
                 d.secure_storage_integrity, config.secure_storage_integrity,
                 "{msg}"
             );
+            assert_eq!(d.require_initdata, config.require_initdata, "{msg}");
             #[cfg(feature = "agent-policy")]
             assert_eq!(d.policy_file, config.policy_file, "{msg}");
 
