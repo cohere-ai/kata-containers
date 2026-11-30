@@ -24,8 +24,9 @@ coco_extension:
 runtime:
   name: "kata-qemu-nvidia-gpu-tdx-runtime-rs"
   # The release's kernel_params, plus the agent serving attestation evidence
-  # on 127.0.0.1:8006. A drop-in replaces the whole string.
-  kernel_params: "cgroup_no_v1=all pci=realloc pci=nocrs pci=assign-busses nvrc.smi.srs=1 agent.guest_components_rest_api=all"
+  # on 127.0.0.1:8006 and refusing to start without initdata. A drop-in
+  # replaces the whole string.
+  kernel_params: "cgroup_no_v1=all pci=realloc pci=nocrs pci=assign-busses nvrc.smi.srs=1 agent.guest_components_rest_api=all agent.require_initdata=true"
   # Kata's default, 50 s, is too short when several multi-GPU guests start on
   # one host.
   qmp_connect_timeout_ms: 180000

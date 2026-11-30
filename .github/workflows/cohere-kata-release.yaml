@@ -187,6 +187,9 @@ jobs:
           mkdir -p kata-build && cp "${build_dir}"/kata-static-"${KATA_ASSET}".tar.zst kata-build/.
         env:
           KATA_ASSET: ${{ matrix.asset }}
+          # Pods get their policy from initdata; a guest without one refuses
+          # every agent request.
+          AGENT_POLICY_FILE: src/kata-opa/deny-all.rego
 
       # In the job summary, so a reviewer can compare it with policy without
       # downloading the image.
