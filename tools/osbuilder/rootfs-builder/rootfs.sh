@@ -44,7 +44,11 @@ lib_file="${script_dir}/../scripts/lib.sh"
 source "${lib_file}"
 
 if [[ "${AGENT_POLICY}" == "yes" ]]; then
-	agent_policy_file="$(readlink -f -v "${AGENT_POLICY_FILE:-"${script_dir}/../../../src/kata-opa/allow-all.rego"}")"
+	agent_policy_file="${AGENT_POLICY_FILE:-src/kata-opa/allow-all.rego}"
+	# The build container mounts the repository at another path, so a relative
+	# path is taken from the repository root.
+	[[ "${agent_policy_file}" == /* ]] || agent_policy_file="${script_dir}/../../../${agent_policy_file}"
+	agent_policy_file="$(readlink -f -v "${agent_policy_file}")"
 fi
 
 INSIDE_CONTAINER=${INSIDE_CONTAINER:-""}
@@ -177,10 +181,11 @@ AGENT_INIT          When set to "yes", use ${AGENT_BIN} as init process in place
                     of systemd.
                     Default value: no
 
-AGENT_POLICY_FILE   Path to the agent policy rego file to be set in the rootfs.
+AGENT_POLICY_FILE   Path to the agent policy rego file to be set in the rootfs,
+                    absolute or relative to the repository root.
                     If defined, this overwrites the default setting of the
                     permissive policy file.
-                    Default value: allow-all.rego
+                    Default value: src/kata-opa/allow-all.rego
 
 AGENT_SOURCE_BIN    Path to the directory of agent binary.
                     If set, use the binary as agent but not build agent package.

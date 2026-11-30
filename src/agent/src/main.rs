@@ -410,7 +410,8 @@ async fn start_sandbox(
     let (tx, rx) = tokio::sync::oneshot::channel();
     sandbox.lock().await.sender = Some(tx);
 
-    let initdata_return_value = initdata::initialize_initdata(logger).await?;
+    let initdata_return_value =
+        initdata::initialize_initdata(logger, config.require_initdata).await?;
 
     let gc_procs = config.guest_components_procs;
     let launch_plan = build_coco_launch_plan(config, &initdata_return_value, gc_procs)?;
