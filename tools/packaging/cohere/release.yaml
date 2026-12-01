@@ -1,6 +1,22 @@
-# Inputs of the Cohere Kata release that this commit does not build. The
-# guest kernel and images are built from versions.yaml and the shim from
-# src/runtime-rs. Changing anything here changes the guest measurements.
+# Pins and settings for the Cohere Kata host release and guest:
+#   - host_release: the host release that guests built from this commit are for
+#   - kata_static: upstream Kata, which provides QEMU, OVMF and the base config
+#   - coco_extension: the attestation agent disk from guest-components
+#   - guest: settings written to the guest's guest.toml
+#   - runtime: host settings written to config.d/50-cohere.toml
+#   - cvm_measure: the tool and platform that predict the measurements
+#   - shapes: the pod VM sizes to measure
+#
+# Not here: the guest kernel and images are built from versions.yaml, and the
+# shim from src/runtime-rs. Most values here end up in the TD measurements.
+
+# The host release guests built from this commit run on: the Kata bundle that
+# cohere-kata-release.yaml publishes as kata-release, not the OS image that
+# installs it. A guest's agent must match the host's shim, and the host's QEMU
+# and OVMF set MRTD and RTMR0, so every guest records this name and hosts boot
+# only guests made for their own release. A kata-v* tag must equal it; bump it
+# in the commit you tag.
+host_release: "kata-v4.4.0-cohere.1"
 
 # The upstream release provides QEMU, OVMF and the release runtime config.
 # OVMF sets the guest's MRTD.
@@ -20,13 +36,16 @@ coco_extension:
   # Builds from other branches, including manual runs, are not accepted.
   source_ref: "refs/heads/cohere-v0.23.1"
 
-# The measured runtime config, written to config.d/50-cohere.toml.
-runtime:
-  name: "kata-qemu-nvidia-gpu-tdx-runtime-rs"
+# Written to the guest's guest.toml.
+guest:
   # The release's kernel_params, plus the agent serving attestation evidence
   # on 127.0.0.1:8006 and refusing to start without initdata. A drop-in
   # replaces the whole string.
   kernel_params: "cgroup_no_v1=all pci=realloc pci=nocrs pci=assign-busses nvrc.smi.srs=1 agent.guest_components_rest_api=all agent.require_initdata=true"
+
+# Host settings written to config.d/50-cohere.toml.
+runtime:
+  name: "kata-qemu-nvidia-gpu-tdx-runtime-rs"
   # Kata's default, 50 s, is too short when several multi-GPU guests start on
   # one host.
   qmp_connect_timeout_ms: 180000
@@ -35,7 +54,8 @@ runtime:
   # Written by the cluster; a pod fails to start if it is missing.
   registry_auth_file: "/etc/kata-containers/registry-auth.json"
 
-# Predicts the TD registers of each shape from the assembled release.
+# Predicts the TD measurements of each shape, for the host release and for each
+# guest on it.
 cvm_measure:
   repository: "cohere-ai/cvm-measure"
   # TODO(SIP-983): this is the head of feat/kata-tdx, which adds kata-tdx.
