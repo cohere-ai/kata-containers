@@ -430,6 +430,7 @@ build_nvidia_gpu_extension_in_container()
 	local cuda_repo_url cuda_repo_pkg gpu_base_os_version ctk_version
 	local tools_repo_url tools_repo_pkg upx_version
 	local driver_repo_url driver_repo_pkg
+	local cuda_repo_sha256 tools_repo_sha256 driver_repo_sha256
 	local dcgm_version dcgm_exporter_version
 	local -a build_args run_args
 
@@ -448,6 +449,9 @@ build_nvidia_gpu_extension_in_container()
 	tools_repo_pkg=$(get_package_version_from_kata_yaml "externals.nvidia.tools.repo.${ARCH}.pkg")
 	driver_repo_url=$(get_package_version_from_kata_yaml "externals.nvidia.driver.repo.${ARCH}.url")
 	driver_repo_pkg=$(get_package_version_from_kata_yaml "externals.nvidia.driver.repo.${ARCH}.pkg")
+	cuda_repo_sha256=$(get_package_version_from_kata_yaml "externals.nvidia.cuda.repo.${ARCH}.sha256")
+	tools_repo_sha256=$(get_package_version_from_kata_yaml "externals.nvidia.tools.repo.${ARCH}.sha256")
+	driver_repo_sha256=$(get_package_version_from_kata_yaml "externals.nvidia.driver.repo.${ARCH}.sha256")
 	# Both or neither - fail before anything builds, not an hour later
 	# inside the chroot.
 	if [[ -n "${driver_repo_url}${driver_repo_pkg}" ]] && { [[ -z "${driver_repo_url}" ]] || [[ -z "${driver_repo_pkg}" ]]; }; then
@@ -481,6 +485,9 @@ build_nvidia_gpu_extension_in_container()
 		--build-arg "TOOLS_REPO_PKG=${tools_repo_pkg}" \
 		--build-arg "DRIVER_REPO_URL=${driver_repo_url}" \
 		--build-arg "DRIVER_REPO_PKG=${driver_repo_pkg}" \
+		--build-arg "CUDA_REPO_SHA256=${cuda_repo_sha256}" \
+		--build-arg "TOOLS_REPO_SHA256=${tools_repo_sha256}" \
+		--build-arg "DRIVER_REPO_SHA256=${driver_repo_sha256}" \
 		--build-arg "CTK_VERSION=${ctk_version}" \
 		--build-arg "DCGM_VERSION=${dcgm_version}" \
 		--build-arg "DCGM_EXPORTER_VERSION=${dcgm_exporter_version}" \

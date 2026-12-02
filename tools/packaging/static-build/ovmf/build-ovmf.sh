@@ -18,6 +18,7 @@ set +u
 ovmf_build="${ovmf_build:-x86_64}"
 ovmf_repo="${ovmf_repo:-}"
 ovmf_version="${ovmf_version:-}"
+ovmf_commit="${ovmf_commit:-}"
 ovmf_package="${ovmf_package:-}"
 package_output_dir="${package_output_dir:-}"
 DESTDIR=${DESTDIR:-${PWD}}
@@ -44,6 +45,9 @@ build_root=$(mktemp -d)
 pushd "${build_root}"
 git clone --single-branch --depth 1 -b "${ovmf_version}" "${ovmf_repo}"
 cd "${ovmf_dir}"
+if [[ -n "${ovmf_commit}" && "$(git rev-parse HEAD)" != "${ovmf_commit}" ]]; then
+	die "${ovmf_version} is $(git rev-parse HEAD), not the commit versions.yaml pins (${ovmf_commit})"
+fi
 git submodule init
 git submodule update
 

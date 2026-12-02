@@ -30,6 +30,7 @@ qemu_repo="${qemu_repo:-${1:-}}"
 qemu_version="${qemu_version:-${2:-}}"
 build_suffix="${3:-}"
 qemu_tar="${4:-}"
+qemu_commit="${qemu_commit:-}"
 
 [[ -n "${qemu_repo}" ]] || die "qemu repo not provided"
 [[ -n "${qemu_version}" ]] || die "qemu version not provided"
@@ -66,6 +67,7 @@ container_image="${QEMU_CONTAINER_BUILDER:-$(get_qemu_image_name)}"
 	--env PREFIX="${prefix}" \
 	--env HYPERVISOR_NAME="${HYPERVISOR_NAME}" \
 	--env QEMU_VERSION_NUM="${qemu_version}" \
+	--env QEMU_COMMIT="${qemu_commit}" \
 	--env ARCH="${ARCH}" \
 	--user "$(id -u)":"$(id -g)" \
 	-w "${PWD}" \

@@ -1,25 +1,23 @@
-# Pins and settings for the Cohere Kata host release and guest:
+# Pins and settings for the Cohere Kata host and guest releases:
 #   - host_release: the host release that guests built from this commit are for
-#   - kata_static: upstream Kata, which provides QEMU, OVMF and the base config
+#   - kata_static: upstream Kata, the base of the host release
 #   - coco_extension: the attestation agent disk from guest-components
-#   - guest: settings written to the guest's guest.toml
+#   - guest: where the guest is installed, and its settings
 #   - runtime: host settings written to config.d/50-cohere.toml
-#   - cvm_measure: the tool and platform that predict the measurements
-#   - shapes: the pod VM sizes to measure
 #
-# Not here: the guest kernel and images are built from versions.yaml, and the
-# shim from src/runtime-rs. Most values here end up in the TD measurements.
+# Not here: QEMU, OVMF, the guest kernel and the images are built from
+# versions.yaml, and the shim from src/runtime-rs.
 
 # The host release guests built from this commit run on: the Kata bundle that
-# cohere-kata-release.yaml publishes as kata-release, not the OS image that
+# cohere-kata-host-release.yaml publishes as kata-host, not the OS image that
 # installs it. A guest's agent must match the host's shim, and the host's QEMU
-# and OVMF set MRTD and RTMR0, so every guest records this name and hosts boot
-# only guests made for their own release. A kata-v* tag must equal it; bump it
-# in the commit you tag.
-host_release: "kata-v4.4.0-cohere.1"
+# and OVMF set MRTD and RTMR0, so every guest records this name. A kata-host-v*
+# tag must equal it; bump it in the commit you tag, before tagging guests.
+host_release: "kata-host-v4.4.0-cohere.1"
 
-# The upstream release provides QEMU, OVMF and the release runtime config.
-# OVMF sets the guest's MRTD.
+# Upstream's release provides the runtime config and the rest of /opt/kata.
+# Its QEMU and OVMF are replaced by ones built from the commits versions.yaml
+# pins (assets.hypervisor.qemu-tdx-experimental, externals.ovmf.tdx).
 kata_static:
   version: "4.4.0"
   url: "https://github.com/kata-containers/kata-containers/releases/download/4.4.0/kata-static-4.4.0-amd64.tar.zst"
@@ -33,11 +31,18 @@ coco_extension:
   # coco-extension-disk:60f5d341e55ad73f7e96c8bb5b718e02bf4c1f1b-ubuntu26.04-amd64
   digest: "sha256:e6d2ba08052f83eb4e1f0da544e7cf58872285170c41097a5b6941f1c66d2bad"
   source_repository: "cohere-ai/guest-components"
-  # Builds from other branches, including manual runs, are not accepted.
+  # Builds from other branches or workflows, including manual runs, are not
+  # accepted.
   source_ref: "refs/heads/cohere-v0.23.1"
+  signer_workflow: "cohere-ai/guest-components/.github/workflows/coco-extension-image.yml"
 
-# Written to the guest's guest.toml.
 guest:
+  # Where hosts install the guest. The host release points its kernel and image
+  # here, so a host with no guest installed fails to start pods.
+  install_dir: "/opt/kata/share/kata-containers/guest"
+  # The guest's runtime config drop-in, installed into the runtime's config.d.
+  # Named to sort after the host's 50-cohere.toml.
+  drop_in: "60-cohere-guest.toml"
   # The release's kernel_params, plus the agent serving attestation evidence
   # on 127.0.0.1:8006 and refusing to start without initdata. A drop-in
   # replaces the whole string.
@@ -53,37 +58,3 @@ runtime:
   qgs_port: 4050
   # Written by the cluster; a pod fails to start if it is missing.
   registry_auth_file: "/etc/kata-containers/registry-auth.json"
-
-# Predicts the TD measurements of each shape, for the host release and for each
-# guest on it.
-cvm_measure:
-  repository: "cohere-ai/cvm-measure"
-  # TODO(SIP-983): this is the head of feat/kata-tdx, which adds kata-tdx.
-  # Move to its merge commit once https://github.com/cohere-ai/cvm-measure/pull/35
-  # lands, and check that the predicted registers do not change.
-  commit: "9e93df1d81584285815cbf8f196d4c6410d2ff26"
-  platform: "platforms/oci-bm-gpu-b200-emr.json"
-
-# The pod VM sizes Kata gives QEMU for each GPU partition, at the model's
-# limits (24 CPU and 384Gi per GPU) plus TNG (2, 2Gi) and otelcol (100m,
-# 256Mi). With static sandbox sizing Kata boots ceil(CPU limits +
-# overhead_vcpus) vCPUs and memory limits + overhead_memory MiB; the release
-# config sets those overheads to 0.5 and 512. Both sizes are measured into
-# RTMR0.
-shapes:
-  - name: cc-gpu-1
-    gpus: 1
-    vcpus: 27
-    memory_mib: 396032
-  - name: cc-gpu-2
-    gpus: 2
-    vcpus: 51
-    memory_mib: 789248
-  - name: cc-gpu-4
-    gpus: 4
-    vcpus: 99
-    memory_mib: 1575680
-  - name: cc-gpu-8
-    gpus: 8
-    vcpus: 195
-    memory_mib: 3148544

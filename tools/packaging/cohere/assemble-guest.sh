@@ -6,11 +6,11 @@
 # Puts the guest's files in one directory:
 #   - the guest kernel and the root and GPU extension images built in CI
 #   - the CoCo extension pinned in release.yaml, after checking its provenance
-#   - guest.toml: the runtime settings the guest brings (kernel, image, kernel
-#     params, dm-verity params, extensions), with paths relative to the
-#     directory
-#   - guest.json: the host release it is for, its inputs, and the sha256 of
-#     every other file
+#   - the runtime config drop-in (guest.drop_in in release.yaml): kernel,
+#     image, kernel params, dm-verity params and extensions, at their paths
+#     under guest.install_dir
+#   - guest.json: the host release it is for, where to install it, its inputs,
+#     and the sha256 of every other file
 #
 # Usage: assemble-guest.sh <inputs dir> <output dir>
 #
@@ -36,6 +36,9 @@ kernel=vmlinuz-nvidia-gpu.container
 image=kata-containers-nvidia.img
 gpu_extension=kata-containers-nvidia-gpu-extension.img
 coco_extension=kata-containers-coco-extension.img
+install_dir="$(pin .guest.install_dir)"
+drop_in="$(pin .guest.drop_in)"
+runtime="$(pin .runtime.name)"
 
 coco_image="$(pin .coco_extension.image)"
 coco_digest="$(pin .coco_extension.digest)"
@@ -50,10 +53,12 @@ for asset in "${guest_assets[@]}"; do
 	tar --zstd --no-same-owner -xf "${inputs}/kata-static-${asset}.tar.zst" -C "${work}/root"
 done
 
-# Only an extension built by guest-components' own workflow is accepted.
+# Only an extension built by guest-components' own release workflow is
+# accepted.
 gh attestation verify "oci://${coco_image}@${coco_digest}" \
 	--repo "$(pin .coco_extension.source_repository)" \
-	--source-ref "$(pin .coco_extension.source_ref)"
+	--source-ref "$(pin .coco_extension.source_ref)" \
+	--signer-workflow "$(pin .coco_extension.signer_workflow)"
 oras pull "${coco_image}@${coco_digest}" -o "${work}/coco"
 cp "${work}/coco/${coco_extension}" "${work}/coco/root_hash_coco-extension.txt" "${share}/"
 
@@ -72,39 +77,42 @@ verity() {
 	[[ "${params}" =~ ^root_hash=[0-9a-f]{64}, ]] || die "bad dm-verity parameters for $1"
 	echo "${params}"
 }
-nvidia_verity="$(verity nvidia)"
-gpu_verity="$(verity nvidia-gpu-extension)"
-coco_verity="$(verity coco-extension)"
 
-# Hosts accept only kernel, image, kernel_params, kernel_verity_params and
-# guest_extension_images from a guest, with paths inside its directory.
-cat > "${out}/guest.toml" <<EOF
-kernel = "${kernel}"
-image = "${image}"
+# Drop-ins replace arrays, so both extension images are listed.
+cat > "${out}/${drop_in}" <<EOF
+[hypervisor.qemu]
+kernel = "${install_dir}/${kernel}"
+image = "${install_dir}/${image}"
 kernel_params = "$(pin .guest.kernel_params)"
-kernel_verity_params = "${nvidia_verity}"
+kernel_verity_params = "$(verity nvidia)"
 
-[[guest_extension_images]]
+[[hypervisor.qemu.guest_extension_images]]
 name = "gpu"
-path = "${gpu_extension}"
-verity_params = "${gpu_verity}"
+path = "${install_dir}/${gpu_extension}"
+verity_params = "$(verity nvidia-gpu-extension)"
 
-[[guest_extension_images]]
+[[hypervisor.qemu.guest_extension_images]]
 name = "coco"
-path = "${coco_extension}"
-verity_params = "${coco_verity}"
+path = "${install_dir}/${coco_extension}"
+verity_params = "$(verity coco-extension)"
 EOF
-chmod 0644 "${out}/guest.toml"
+chmod 0644 "${out}/${drop_in}"
 
-python3 - "${out}/guest.toml" <<'EOF'
+# A guest may set only what it brings, so it cannot change the host's QEMU,
+# firmware, policy or registry settings.
+python3 - "${out}/${drop_in}" "${install_dir}" <<'EOF'
 import sys, tomllib
-guest = tomllib.load(open(sys.argv[1], "rb"))
+config = tomllib.load(open(sys.argv[1], "rb"))
+assert set(config) == {"hypervisor"} and set(config["hypervisor"]) == {"qemu"}, config.keys()
+qemu = config["hypervisor"]["qemu"]
 allowed = {"kernel", "image", "kernel_params", "kernel_verity_params", "guest_extension_images"}
-assert set(guest) <= allowed, set(guest) - allowed
+assert set(qemu) == allowed, set(qemu) ^ allowed
+paths = [qemu["kernel"], qemu["image"]] + [e["path"] for e in qemu["guest_extension_images"]]
+assert all(p.startswith(sys.argv[2] + "/") for p in paths), paths
 EOF
 
 files_json="{}"
-for file in "${kernel}" "${image}" "${gpu_extension}" "${coco_extension}" guest.toml; do
+for file in "${kernel}" "${image}" "${gpu_extension}" "${coco_extension}" "${drop_in}"; do
 	files_json="$(jq --arg f "${file}" --arg s "$(sha256 "${out}/${file}")" \
 		'. + {($f): $s}' <<< "${files_json}")"
 done
@@ -114,11 +122,17 @@ for asset in "${guest_assets[@]}"; do
 		'. + {($a): $s}' <<< "${tarballs_json}")"
 done
 
+# Hosts install every file but the drop-in into install_dir, and the drop-in
+# into config_d.
 jq -n \
 	--arg host_release "$(pin .host_release)" \
 	--arg kata_version "$(pin .kata_static.version)" \
 	--arg commit "$(git -C "${repo_root}" rev-parse HEAD)" \
 	--arg driver "$(yq -e .externals.nvidia.driver.version "${repo_root}/versions.yaml")" \
+	--arg runtime "${runtime}" \
+	--arg install_dir "${install_dir}" \
+	--arg config_d "/opt/kata/share/defaults/kata-containers/runtimes/${runtime}/config.d" \
+	--arg drop_in "${drop_in}" \
 	--arg coco "${coco_image}@${coco_digest}" \
 	--argjson files "${files_json}" \
 	--argjson tarballs "${tarballs_json}" \
@@ -128,6 +142,10 @@ jq -n \
 		kata_version: $kata_version,
 		commit: $commit,
 		nvidia_driver_version: $driver,
+		runtime: $runtime,
+		install_dir: $install_dir,
+		config_d: $config_d,
+		drop_in: $drop_in,
 		files_sha256: $files,
 		inputs: {
 			coco_extension: $coco,
@@ -135,4 +153,4 @@ jq -n \
 		}
 	}' > "${out}/guest.json"
 
-cat "${out}/guest.toml" "${out}/guest.json"
+cat "${out}/${drop_in}" "${out}/guest.json"

@@ -52,6 +52,8 @@ fi
 [[ -n "${ovmf_version}" ]] || die "failed to get ovmf package or commit"
 [[ -n "${ovmf_package}" ]] || die "failed to get ovmf package or commit"
 [[ -n "${package_output_dir}" ]] || die "failed to get ovmf package or commit"
+# Empty unless versions.yaml pins the commit the version must resolve to.
+ovmf_commit="${ovmf_commit:-$(get_from_kata_deps ".externals.ovmf.${ovmf_build}.commit")}"
 
 docker pull "${container_image}" || \
 	(docker build -t "${container_image}" "${script_dir}" && \
@@ -65,6 +67,7 @@ docker run --rm -i -v "${repo_root_dir}:${repo_root_dir}" \
 	--env ovmf_build="${ovmf_build}" \
 	--env ovmf_repo="${ovmf_repo}" \
 	--env ovmf_version="${ovmf_version}" \
+	--env ovmf_commit="${ovmf_commit}" \
 	--env ovmf_package="${ovmf_package}" \
 	--env package_output_dir="${package_output_dir}" \
 	--user "$(id -u)":"$(id -g)" \

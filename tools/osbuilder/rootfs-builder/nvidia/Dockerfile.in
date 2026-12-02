@@ -15,6 +15,9 @@ ARG TOOLS_REPO_URL
 ARG TOOLS_REPO_PKG
 ARG DRIVER_REPO_URL
 ARG DRIVER_REPO_PKG
+ARG CUDA_REPO_SHA256
+ARG TOOLS_REPO_SHA256
+ARG DRIVER_REPO_SHA256
 ARG CTK_VERSION
 ARG DCGM_VERSION
 ARG DCGM_EXPORTER_VERSION
@@ -53,7 +56,10 @@ RUN chmod +x /usr/local/bin/install-nvidia-packages && \
         "${DCGM_VERSION}" \
         "${DCGM_EXPORTER_VERSION}" \
         "${DRIVER_REPO_URL}" \
-        "${DRIVER_REPO_PKG}" && \
+        "${DRIVER_REPO_PKG}" \
+        "${CUDA_REPO_SHA256}" \
+        "${TOOLS_REPO_SHA256}" \
+        "${DRIVER_REPO_SHA256}" && \
     rm -f /usr/local/bin/install-nvidia-packages
 
 ARG UPX_VERSION

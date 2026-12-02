@@ -11,6 +11,7 @@ set -o pipefail
 # Environment variables passed from container
 QEMU_REPO="${QEMU_REPO:-}"
 QEMU_VERSION_NUM="${QEMU_VERSION_NUM:-}"
+QEMU_COMMIT="${QEMU_COMMIT:-}"
 HYPERVISOR_NAME="${HYPERVISOR_NAME:-}"
 PKGVERSION="${PKGVERSION:-}"
 PREFIX="${PREFIX:-}"
@@ -33,6 +34,10 @@ git clone --depth=1 "${QEMU_REPO}" "${workdir}/qemu"
 pushd "${workdir}/qemu"
 git fetch --depth=1 origin "${QEMU_VERSION_NUM}"
 git checkout FETCH_HEAD
+if [[ -n "${QEMU_COMMIT}" && "$(git rev-parse HEAD)" != "${QEMU_COMMIT}" ]]; then
+	echo >&2 "ERROR: ${QEMU_VERSION_NUM} is $(git rev-parse HEAD), not the commit versions.yaml pins (${QEMU_COMMIT})"
+	exit 1
+fi
 scripts/git-submodule.sh update meson capstone
 "${kata_packaging_scripts}/patch_qemu.sh" "${QEMU_VERSION_NUM}" "${kata_packaging_dir}/qemu/patches"
 
