@@ -268,12 +268,14 @@ externals:
           url: "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/"
           pkg: "cuda-keyring_1.1-1_all.deb"
           # As listed in the repository's Packages index. Bump with pkg.
+          # yamllint disable-line rule:line-length
           sha256: "f7f474b5f6a4adf987aa587920df00e713285958ef6a913dda1945a544a3099e"
         aarch64:
           # yamllint disable-line rule:line-length
           url: "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/sbsa/"
           pkg: "cuda-keyring_1.1-1_all.deb"
           # As listed in the repository's Packages index. Bump with pkg.
+          # yamllint disable-line rule:line-length
           sha256: "bf74da243be6737d338a8e6f03469eb983825bba7b6dbd0b6d6a6f60229cbb6e"
     tools:
       desc: "NVIDIA container toolkit and tools repository"
@@ -283,12 +285,14 @@ externals:
           url: "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/"
           pkg: "cuda-keyring_1.1-1_all.deb"
           # As listed in the repository's Packages index. Bump with pkg.
+          # yamllint disable-line rule:line-length
           sha256: "f7f474b5f6a4adf987aa587920df00e713285958ef6a913dda1945a544a3099e"
         aarch64:
           # yamllint disable-line rule:line-length
           url: "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/sbsa/"
           pkg: "cuda-keyring_1.1-1_all.deb"
           # As listed in the repository's Packages index. Bump with pkg.
+          # yamllint disable-line rule:line-length
           sha256: "bf74da243be6737d338a8e6f03469eb983825bba7b6dbd0b6d6a6f60229cbb6e"
     ctk:
       version: "1.20.1-1"
