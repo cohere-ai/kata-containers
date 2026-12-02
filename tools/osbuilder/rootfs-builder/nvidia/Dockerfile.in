@@ -63,13 +63,16 @@ RUN chmod +x /usr/local/bin/install-nvidia-packages && \
     rm -f /usr/local/bin/install-nvidia-packages
 
 ARG UPX_VERSION
+ARG UPX_SHA256
 RUN case "${ARCH}" in \
         x86_64) upx_arch=amd64 ;; \
         aarch64) upx_arch=arm64 ;; \
         *) echo "Unsupported architecture: ${ARCH}" >&2; exit 1 ;; \
     esac && \
+    [[ "${UPX_SHA256}" =~ ^[0-9a-f]{64}$ ]] && \
     curl -fsSLO \
         "https://github.com/upx/upx/releases/download/v${UPX_VERSION}/upx-${UPX_VERSION}-${upx_arch}_linux.tar.xz" && \
+    echo "${UPX_SHA256}  upx-${UPX_VERSION}-${upx_arch}_linux.tar.xz" | sha256sum -c - && \
     tar -xJf "upx-${UPX_VERSION}-${upx_arch}_linux.tar.xz" && \
     install -m0755 "upx-${UPX_VERSION}-${upx_arch}_linux/upx" /usr/local/bin/upx && \
     rm -rf "upx-${UPX_VERSION}-${upx_arch}_linux" \

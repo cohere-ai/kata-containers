@@ -120,14 +120,19 @@ nvidia_upx_version() {
 }
 
 setup_nvidia_upx() {
-	local version
+	local version sha256
 	version="$(nvidia_upx_version)"
 	local upx_dir="${BUILD_DIR}/upx-${version}-${distro_arch}_linux"
+	local tarball="upx-${version}-${distro_arch}_linux.tar.xz"
 	[[ -x "${upx_dir}/upx" ]] && return
 
+	sha256="$(get_package_version_from_kata_yaml "externals.upx.sha256.${machine_arch}")"
+	[[ "${sha256}" =~ ^[0-9a-f]{64}$ ]] || die "set externals.upx.sha256.${machine_arch} in versions.yaml"
 	pushd "${BUILD_DIR}" >> /dev/null
-	curl -LO "https://github.com/upx/upx/releases/download/v${version}/upx-${version}-${distro_arch}_linux.tar.xz"
-	tar xvf "upx-${version}-${distro_arch}_linux.tar.xz"
+	curl -fLO "https://github.com/upx/upx/releases/download/v${version}/${tarball}"
+	echo "${sha256}  ${tarball}" | sha256sum -c - \
+		|| die "${tarball} does not match externals.upx.sha256.${machine_arch}"
+	tar xvf "${tarball}"
 	popd >> /dev/null
 }
 

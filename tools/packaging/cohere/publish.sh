@@ -4,7 +4,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Pushes a release to ghcr.io/<repository>/<package>:
-#   - a pushed <package>-v* tag publishes to <package>:<tag>
+#   - a pushed <package>-v* tag publishes to <package>:<tag>, if the tagged
+#     commit is on a cohere-* branch
 #   - a manual run on a branch publishes to <package>-dev:<branch>-<commit>
 #   - a name is never reused: "Re-run all jobs" publishes <name>-r<attempt>
 # and writes image= and digest= to $GITHUB_OUTPUT for the provenance step.
@@ -14,7 +15,8 @@
 # --signer-workflow. Dev packages never pass that check.
 #
 # Usage: publish.sh <package> <artifact type> <oras push arguments>...
-# Run in GitHub Actions, from the directory holding the files to push.
+# Run in GitHub Actions, from the directory holding the files to push, in a
+# checkout with the cohere-* branches fetched (fetch-depth: 0).
 
 set -o errexit
 set -o nounset
@@ -33,6 +35,16 @@ die() { echo "::error::$*" >&2; exit 1; }
 if [[ "${GITHUB_EVENT_NAME}" == push && "${GITHUB_REF}" == "refs/tags/${package}-v"* ]]; then
 	image="ghcr.io/${GITHUB_REPOSITORY}/${package}"
 	tag="${GITHUB_REF_NAME}"
+	# Only admins can tag, so this only catches releasing an unmerged commit.
+	branch=""
+	while read -r candidate; do
+		if git merge-base --is-ancestor "${GITHUB_SHA}" "${candidate}"; then
+			branch="${candidate#origin/}"
+			break
+		fi
+	done < <(git for-each-ref --format='%(refname:short)' 'refs/remotes/origin/cohere-*')
+	[[ -n "${branch}" ]] || die "${GITHUB_SHA} is not on a cohere-* branch; merge it before tagging"
+	echo "${GITHUB_REF_NAME} is on ${branch}" >> "${GITHUB_STEP_SUMMARY}"
 elif [[ "${GITHUB_EVENT_NAME}" == workflow_dispatch && "${GITHUB_REF}" == refs/heads/* ]]; then
 	image="ghcr.io/${GITHUB_REPOSITORY}/${package}-dev"
 	tag="$(tr -c 'A-Za-z0-9_.\n-' '-' <<< "${GITHUB_REF_NAME}")-${GITHUB_SHA}"

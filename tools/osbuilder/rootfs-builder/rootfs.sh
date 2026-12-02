@@ -428,7 +428,7 @@ build_nvidia_gpu_extension_in_container()
 	local image_name="nvidia-gpu-extension-osbuilder"
 	local nvidia_dir="${script_dir}/nvidia"
 	local cuda_repo_url cuda_repo_pkg gpu_base_os_version ctk_version
-	local tools_repo_url tools_repo_pkg upx_version
+	local tools_repo_url tools_repo_pkg upx_version upx_sha256
 	local driver_repo_url driver_repo_pkg
 	local cuda_repo_sha256 tools_repo_sha256 driver_repo_sha256
 	local dcgm_version dcgm_exporter_version
@@ -459,6 +459,7 @@ build_nvidia_gpu_extension_in_container()
 	fi
 	ctk_version=$(get_package_version_from_kata_yaml "externals.nvidia.ctk.version")
 	upx_version=$(get_package_version_from_kata_yaml "externals.upx.version")
+	upx_sha256=$(get_package_version_from_kata_yaml "externals.upx.sha256.${ARCH}")
 	dcgm_version=$(get_package_version_from_kata_yaml "externals.nvidia.dcgm.version")
 	dcgm_exporter_version=$(get_package_version_from_kata_yaml "externals.nvidia.dcgm.exporter.version")
 
@@ -492,6 +493,7 @@ build_nvidia_gpu_extension_in_container()
 		--build-arg "DCGM_VERSION=${dcgm_version}" \
 		--build-arg "DCGM_EXPORTER_VERSION=${dcgm_exporter_version}" \
 		--build-arg "UPX_VERSION=${upx_version}" \
+		--build-arg "UPX_SHA256=${upx_sha256}" \
 		-t "${image_name}" "${nvidia_dir}"
 
 	run_args=(

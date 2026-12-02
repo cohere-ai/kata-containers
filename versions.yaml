@@ -314,6 +314,13 @@ externals:
     desc: "Executable packer used to shrink the NVIDIA GPU rootfs"
     version: "5.3.0"
     url: "https://github.com/upx/upx"
+    # Of upx-<version>-<amd64|arm64>_linux.tar.xz, as listed in the GitHub
+    # release's asset digests. Bump with version.
+    sha256:
+      # yamllint disable-line rule:line-length
+      x86_64: "79cea8a50b6fa102d10c7b79a419cd77dead3cc2d78661de2dc5e5815dc505c1"
+      # yamllint disable-line rule:line-length
+      aarch64: "2a4afa860ac7aa6968f88df7841823746e5d00ba56affdf9342c2f5254fb776f"
 
   busybox:
     desc: "The Swiss Army Knife of Embedded Linux"
