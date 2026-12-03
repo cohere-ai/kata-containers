@@ -13,8 +13,10 @@
 #     it, its inputs, and the sha256 of every other file
 #
 # guest_id is the sha256 of `sha256sum` output for the kernel and the three
-# images, in file name order. It names the install directory, so the drop-in
-# can carry absolute paths without knowing its own OCI digest.
+# images, in file name order, followed by the line "kernel_params <params>".
+# Apart from its paths, these fix everything the drop-in sets: the dm-verity
+# parameters follow from the images. It names the install directory, so the
+# drop-in can carry absolute paths without knowing its own OCI digest.
 #
 # Usage: assemble-guest.sh <inputs dir> <output dir>
 #
@@ -42,6 +44,7 @@ gpu_extension=kata-containers-nvidia-gpu-extension.img
 coco_extension=kata-containers-coco-extension.img
 install_root="$(pin .guest.install_root)"
 drop_in="$(pin .guest.drop_in)"
+kernel_params="$(pin .guest.kernel_params)"
 runtime="$(pin .runtime.name)"
 
 coco_image="$(pin .coco_extension.image)"
@@ -72,8 +75,11 @@ for file in "${kernel}" "${image}" "${gpu_extension}" "${coco_extension}"; do
 	[[ -f "${share}/${file}" ]] || die "${file} is missing from the guest inputs"
 	install -m 0644 "$(readlink -f "${share}/${file}")" "${out}/${file}"
 done
-guest_id="$(cd "${out}" && printf '%s\n' "${kernel}" "${image}" "${gpu_extension}" "${coco_extension}" \
-	| LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)"
+guest_id="$({
+	(cd "${out}" && printf '%s\n' "${kernel}" "${image}" "${gpu_extension}" "${coco_extension}" \
+		| LC_ALL=C sort | xargs sha256sum)
+	printf 'kernel_params %s\n' "${kernel_params}"
+} | sha256sum | cut -d' ' -f1)"
 install_dir="${install_root}/${guest_id}"
 
 # Each image's dm-verity parameters, written by its build. The runtime puts
@@ -90,7 +96,7 @@ cat > "${out}/${drop_in}" <<EOF
 [hypervisor.qemu]
 kernel = "${install_dir}/${kernel}"
 image = "${install_dir}/${image}"
-kernel_params = "$(pin .guest.kernel_params)"
+kernel_params = "${kernel_params}"
 kernel_verity_params = "$(verity nvidia)"
 
 [[hypervisor.qemu.guest_extension_images]]
