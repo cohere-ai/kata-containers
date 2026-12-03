@@ -144,7 +144,7 @@ jq -n \
 	--arg config_sha256 "$(sha256 "${config_dir}/config.d/50-cohere.toml")" \
 	--arg bundle_sha256 "$(sha256 "${out}/kata-host.tar.zst")" \
 	'{
-		schema_version: 1,
+		schema_version: 2,
 		host_release: $host_release,
 		kata_version: $kata_version,
 		commit: $commit,
