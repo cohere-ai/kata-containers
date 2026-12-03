@@ -13,7 +13,7 @@
 # installs it. A guest's agent must match the host's shim, and the host's QEMU
 # and OVMF set MRTD and RTMR0, so every guest records this name. A kata-host-v*
 # tag must equal it; bump it in the commit you tag, before tagging guests.
-host_release: "kata-host-v4.4.0-cohere.1"
+host_release: "kata-host-v4.4.0-cohere.2"
 
 # Upstream's release provides the runtime config and the rest of /opt/kata.
 # Its QEMU and OVMF are replaced by ones built from the commits versions.yaml
