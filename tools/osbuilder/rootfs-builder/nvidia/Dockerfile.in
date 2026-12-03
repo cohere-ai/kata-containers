@@ -69,7 +69,6 @@ RUN case "${ARCH}" in \
         aarch64) upx_arch=arm64 ;; \
         *) echo "Unsupported architecture: ${ARCH}" >&2; exit 1 ;; \
     esac && \
-    [[ "${UPX_SHA256}" =~ ^[0-9a-f]{64}$ ]] && \
     curl -fsSLO \
         "https://github.com/upx/upx/releases/download/v${UPX_VERSION}/upx-${UPX_VERSION}-${upx_arch}_linux.tar.xz" && \
     echo "${UPX_SHA256}  upx-${UPX_VERSION}-${upx_arch}_linux.tar.xz" | sha256sum -c - && \
