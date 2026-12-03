@@ -1,0 +1,323 @@
+# Builds the guest release, for the host release pinned as host_release in
+# release.yaml:
+#   - the NVIDIA guest kernel
+#   - the dm-verity root image, with the kata-agent
+#   - the GPU extension image, with the NVIDIA driver
+#   - the CoCo extension, pinned in release.yaml (pulled, not built)
+#   - the runtime config drop-in and guest.json
+# and publishes it with build provenance: kata-guest-v* tags to
+# ghcr.io/cohere-ai/kata-containers/kata-guest, manual runs to kata-guest-dev.
+#
+#   host-release -> build-asset -> build-guest-image -> assemble -> publish
+#
+# Pushes to cohere-* stop after assembling.
+name: Kata guest release (Cohere)
+
+on:
+  push:
+    branches:
+      - "cohere-*"
+    tags:
+      - "kata-guest-v*"
+  workflow_dispatch:
+
+permissions: {}
+
+# A tag or branch run is never cancelled, so a release always finishes once
+# started.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Build every component from this commit: upstream's cached artefacts are
+  # keyed by upstream branches, not by this fork.
+  USE_CACHE: "no"
+  # Upstream's build scripts must not push anything to upstream's registries
+  # or treat this as an upstream release.
+  PUSH_TO_REGISTRY: "no"
+  RELEASE: "no"
+  # Without a pin the guest kernel is built without module signing, as the
+  # hand-built 4.4.0 guest was. The modules ship inside the dm-verity images,
+  # which RTMR2 pins through kernel_verity_params.
+  KBUILD_SIGN_PIN: ""
+
+jobs:
+  # The guest's agent must speak the protocol of the host's shim. A guest tag
+  # fails if host_release is not tagged or if the shim's sources changed since
+  # it; other runs only warn.
+  host-release:
+    name: host-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # host_release is a tag in this history
+          persist-credentials: false
+
+      - name: Install yq
+        run: ./ci/install_yq.sh
+        env:
+          INSTALL_IN_GOPATH: false
+
+      - name: Check host_release
+        run: |
+          host_release="$(yq -e .host_release tools/packaging/cohere/release.yaml)"
+          problem=""
+          if ! git rev-parse -q --verify "refs/tags/${host_release}^{commit}" >/dev/null; then
+            problem="host_release ${host_release} is not tagged; tag the host release first"
+          elif ! git diff --quiet "refs/tags/${host_release}" HEAD -- src/runtime-rs src/libs; then
+            problem="src/runtime-rs or src/libs changed since ${host_release}; tag a new host release and pin it"
+          fi
+          if [[ -z "${problem}" ]]; then
+            echo "Built for ${host_release}" >> "${GITHUB_STEP_SUMMARY}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "::error::${problem}"
+            exit 1
+          else
+            echo "::warning::${problem}"
+          fi
+
+  # The guest's components, built as upstream's build-kata-static-tarball-amd64
+  # builds them. The kernel is measured into RTMR1; the agent and busybox end
+  # up in the dm-verity root image built next.
+  build-asset:
+    name: build-asset
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    needs: host-release
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        asset:
+          - agent
+          - busybox
+          - kernel-nvidia-gpu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the build derives versions from the commit history
+          persist-credentials: false
+
+      - name: Build ${{ matrix.asset }}
+        run: |
+          make "${KATA_ASSET}-tarball"
+          build_dir=$(readlink -f build)
+          mkdir -p kata-build && cp "${build_dir}"/kata-static-"${KATA_ASSET}"*.tar.* kata-build/.
+        env:
+          KATA_ASSET: ${{ matrix.asset }}
+          USE_DEVMAPPER: ${{ matrix.asset == 'agent' && 'yes' || 'no' }}
+
+      - name: Store ${{ matrix.asset }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: kata-artifacts-amd64-${{ matrix.asset }}
+          path: kata-build/kata-static-${{ matrix.asset }}.tar.zst
+          retention-days: 15
+          if-no-files-found: error
+
+      - name: Store ${{ matrix.asset }} modules
+        if: matrix.asset == 'kernel-nvidia-gpu'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: kata-artifacts-amd64-${{ matrix.asset }}-modules
+          path: kata-build/kata-static-${{ matrix.asset }}-modules.tar.zst
+          retention-days: 15
+          if-no-files-found: error
+
+  # The dm-verity guest images: the NVIDIA root image and the GPU extension
+  # image. Their root hashes go on the kernel command line, which is measured
+  # into RTMR2, so a TD's quote names the exact images it booted.
+  build-guest-image:
+    name: build-guest-image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    needs: build-asset
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        asset:
+          - rootfs-image-nvidia
+          - rootfs-image-nvidia-gpu-extension
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The image build needs more disk than the runner has free.
+      - name: Free runner disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Get build-asset outputs
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: kata-artifacts-amd64-*
+          path: kata-artifacts
+          merge-multiple: true
+
+      # DEPS= stops make from rebuilding the agent, busybox and kernel, so the
+      # image contains exactly what build-asset produced.
+      - name: Build ${{ matrix.asset }}
+        run: |
+          make install-prebuilt-artifacts
+          make DEPS= "${KATA_ASSET}-tarball"
+          build_dir=$(readlink -f build)
+          mkdir -p kata-build && cp "${build_dir}"/kata-static-"${KATA_ASSET}".tar.zst kata-build/.
+        env:
+          KATA_ASSET: ${{ matrix.asset }}
+          # Pods get their policy from initdata; a guest without one refuses
+          # every agent request.
+          AGENT_POLICY_FILE: src/kata-opa/deny-all.rego
+
+      # In the job summary, so a reviewer can compare it with policy without
+      # downloading the image.
+      - name: Record the root hash
+        run: |
+          tar --zstd -xOf "kata-build/kata-static-${KATA_ASSET}.tar.zst" \
+            --wildcards './opt/kata/share/kata-containers/root_hash_*.txt' \
+            | tee "kata-build/${KATA_ASSET}.root_hash"
+          {
+            echo "### ${KATA_ASSET}"
+            echo '```'
+            cat "kata-build/${KATA_ASSET}.root_hash"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+        env:
+          KATA_ASSET: ${{ matrix.asset }}
+
+      - name: Store ${{ matrix.asset }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: kata-guest-amd64-${{ matrix.asset }}
+          path: |
+            kata-build/kata-static-${{ matrix.asset }}.tar.zst
+            kata-build/${{ matrix.asset }}.root_hash
+          retention-days: 15
+          if-no-files-found: error
+
+  # The kernel, the images, the CoCo extension pinned in release.yaml, the
+  # drop-in and guest.json. See tools/packaging/cohere/assemble-guest.sh.
+  assemble:
+    name: assemble
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: build-guest-image
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install yq
+        run: ./ci/install_yq.sh
+        env:
+          INSTALL_IN_GOPATH: false
+
+      - uses: oras-project/setup-oras@5e2f2482b30b0cb3e14e67f89a80c88c659a7c63 # v2.0.3
+
+      - name: Get the guest images
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: kata-guest-amd64-*
+          path: inputs
+          merge-multiple: true
+
+      - name: Get the guest kernel
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: kata-artifacts-amd64-kernel-nvidia-gpu
+          path: inputs
+
+      - name: Assemble the guest
+        run: ./tools/packaging/cohere/assemble-guest.sh inputs guest
+        env:
+          # gh attestation verify reads the CoCo extension's provenance.
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Store the guest
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: kata-guest
+          path: guest/
+          retention-days: 30
+          if-no-files-found: error
+
+  # One OCI artifact with a layer per file, titled with the file name, so
+  # hosts write the layers to a directory as they are and never unpack
+  # anything. See tools/packaging/cohere/publish.sh for where it goes and how
+  # consumers check it.
+  publish:
+    name: publish
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/kata-guest-v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: assemble
+    permissions:
+      contents: read
+      packages: write # push the guest to ghcr.io
+      id-token: write # sign the provenance
+      attestations: write # store the provenance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # publish.sh checks a tag is on a cohere-* branch
+          persist-credentials: false
+
+      - uses: oras-project/setup-oras@5e2f2482b30b0cb3e14e67f89a80c88c659a7c63 # v2.0.3
+
+      - name: Get the guest
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: kata-guest
+          path: guest
+
+      - name: Check the tag
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          prefix="kata-guest-v$(jq -r .kata_version guest/guest.json)-cohere."
+          if [[ "${GITHUB_REF_NAME}" != "${prefix}"* ]]; then
+            echo "::error::guest tags must start with ${prefix}"
+            exit 1
+          fi
+
+      - name: Push the guest
+        id: push
+        working-directory: guest
+        run: |
+          drop_in="$(jq -er .drop_in guest.json)"
+          mapfile -t files < <(python3 - "${drop_in}" <<'EOF'
+          import os, sys, tomllib
+          qemu = tomllib.load(open(sys.argv[1], "rb"))["hypervisor"]["qemu"]
+          print(os.path.basename(qemu["kernel"]) + ":application/vnd.cohere.kata.guest.kernel")
+          print(os.path.basename(qemu["image"]) + ":application/vnd.cohere.kata.guest.image")
+          for e in qemu["guest_extension_images"]:
+              print(os.path.basename(e["path"]) + ":application/vnd.cohere.kata.guest.image")
+          EOF
+          )
+          "${GITHUB_WORKSPACE}/tools/packaging/cohere/publish.sh" kata-guest application/vnd.cohere.kata.guest \
+            --annotation "com.cohere.kata.version=$(jq -r .kata_version guest.json)" \
+            --annotation "com.cohere.kata.host_release=$(jq -r .host_release guest.json)" \
+            --annotation "com.cohere.nvidia.driver=$(jq -r .nvidia_driver_version guest.json)" \
+            "${files[@]}" \
+            "${drop_in}:application/vnd.cohere.kata.guest.config+toml" \
+            guest.json:application/vnd.cohere.kata.guest+json
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - uses: actions/attest-build-provenance@ef244123eb79f2f7a7e75d99086184180e6d0018 # v1.4.4
+        with:
+          subject-name: ${{ steps.push.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true

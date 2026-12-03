@@ -100,7 +100,10 @@ assets:
     qemu-tdx-experimental:
       description: "QEMU with GPU+TDX support"
       url: "https://github.com/confidential-containers/qemu.git"
+      # A branch, so the build also checks that it is still at commit.
+      # Bump both together.
       tag: "gpu-tdx-20260430"
+      commit: "98b060da3a4f92b2a994ead5b16a87e783baf77c"
 
     stratovirt:
       description: "StratoVirt is an lightweight opensource VMM"
@@ -238,9 +241,12 @@ externals:
     desc: "NVIDIA compute stack"
     driver:
       desc: "NVIDIA kernel driver"
-      version: "615.71.09"
+      version: "620.70.06"
       # yamllint disable-line rule:line-length
       url: "https://github.com/NVIDIA/open-gpu-kernel-modules/archive/refs/tags/"
+      # Of <url><version>.tar.gz; GitHub publishes none, so it is computed when
+      # the version is bumped. Bump both together.
+      sha256: "bc9fa156dcdc5e0ed19c3c9ea70cfe2b8c9a0fdc415426af1ba5c3a1f9a7238d"
       # Optional dedicated driver userspace repository - drivers released
       # separately from the toolkit ship pinning/libnvidia-*/fabricmanager/
       # nvlsm/imex in their own repo, not the CUDA one. Empty: the packages
@@ -249,9 +255,11 @@ externals:
         x86_64:
           url: ""
           pkg: ""
+          sha256: ""
         aarch64:
           url: ""
           pkg: ""
+          sha256: ""
     cuda:
       desc: "NVIDIA CUDA repository"
       repo:
@@ -259,10 +267,16 @@ externals:
           # yamllint disable-line rule:line-length
           url: "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/"
           pkg: "cuda-keyring_1.1-1_all.deb"
+          # As listed in the repository's Packages index. Bump with pkg.
+          # yamllint disable-line rule:line-length
+          sha256: "f7f474b5f6a4adf987aa587920df00e713285958ef6a913dda1945a544a3099e"
         aarch64:
           # yamllint disable-line rule:line-length
           url: "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/sbsa/"
           pkg: "cuda-keyring_1.1-1_all.deb"
+          # As listed in the repository's Packages index. Bump with pkg.
+          # yamllint disable-line rule:line-length
+          sha256: "bf74da243be6737d338a8e6f03469eb983825bba7b6dbd0b6d6a6f60229cbb6e"
     tools:
       desc: "NVIDIA container toolkit and tools repository"
       repo:
@@ -270,10 +284,16 @@ externals:
           # yamllint disable-line rule:line-length
           url: "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/"
           pkg: "cuda-keyring_1.1-1_all.deb"
+          # As listed in the repository's Packages index. Bump with pkg.
+          # yamllint disable-line rule:line-length
+          sha256: "f7f474b5f6a4adf987aa587920df00e713285958ef6a913dda1945a544a3099e"
         aarch64:
           # yamllint disable-line rule:line-length
           url: "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/sbsa/"
           pkg: "cuda-keyring_1.1-1_all.deb"
+          # As listed in the repository's Packages index. Bump with pkg.
+          # yamllint disable-line rule:line-length
+          sha256: "bf74da243be6737d338a8e6f03469eb983825bba7b6dbd0b6d6a6f60229cbb6e"
     ctk:
       version: "1.20.1-1"
       url: "https://github.com/NVIDIA/nvidia-container-toolkit"
@@ -287,13 +307,20 @@ externals:
         url: "https://github.com/NVIDIA/dcgm-exporter"
     nvat:
       desc: "NVIDIA Attestation SDK"
-      version: "2026.03.02"
+      version: "2026.10.02"
       url: "https://github.com/NVIDIA/attestation-sdk"
 
   upx:
     desc: "Executable packer used to shrink the NVIDIA GPU rootfs"
     version: "5.3.0"
     url: "https://github.com/upx/upx"
+    # Of upx-<version>-<amd64|arm64>_linux.tar.xz, as listed in the GitHub
+    # release's asset digests. Bump with version.
+    sha256:
+      # yamllint disable-line rule:line-length
+      x86_64: "79cea8a50b6fa102d10c7b79a419cd77dead3cc2d78661de2dc5e5815dc505c1"
+      # yamllint disable-line rule:line-length
+      aarch64: "2a4afa860ac7aa6968f88df7841823746e5d00ba56affdf9342c2f5254fb776f"
 
   busybox:
     desc: "The Swiss Army Knife of Embedded Linux"
@@ -407,6 +434,9 @@ externals:
     tdx:
       description: "UEFI for Intel TDX virtual machines."
       version: "edk2-stable202608"
+      # The build checks that version is still at this commit. Bump both
+      # together.
+      commit: "2970e5699ba6267f3384ffab20f96647578aebc8"
       package: "OvmfPkg/IntelTdx/IntelTdxX64.dsc"
       package_output_dir: "IntelTdx"
     arm64:

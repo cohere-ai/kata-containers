@@ -120,14 +120,19 @@ nvidia_upx_version() {
 }
 
 setup_nvidia_upx() {
-	local version
+	local version sha256
 	version="$(nvidia_upx_version)"
 	local upx_dir="${BUILD_DIR}/upx-${version}-${distro_arch}_linux"
+	local tarball="upx-${version}-${distro_arch}_linux.tar.xz"
 	[[ -x "${upx_dir}/upx" ]] && return
 
+	sha256="$(get_package_version_from_kata_yaml "externals.upx.sha256.${machine_arch}")"
+	[[ "${sha256}" =~ ^[0-9a-f]{64}$ ]] || die "set externals.upx.sha256.${machine_arch} in versions.yaml"
 	pushd "${BUILD_DIR}" >> /dev/null
-	curl -LO "https://github.com/upx/upx/releases/download/v${version}/upx-${version}-${distro_arch}_linux.tar.xz"
-	tar xvf "upx-${version}-${distro_arch}_linux.tar.xz"
+	curl -fLO "https://github.com/upx/upx/releases/download/v${version}/${tarball}"
+	echo "${sha256}  ${tarball}" | sha256sum -c - \
+		|| die "${tarball} does not match externals.upx.sha256.${machine_arch}"
+	tar xvf "${tarball}"
 	popd >> /dev/null
 }
 
@@ -229,6 +234,7 @@ install_nvidia_driver_packages() {
 	local cuda_repo_url cuda_repo_pkg gpu_base_os_version ctk_version
 	local tools_repo_url tools_repo_pkg dcgm_version dcgm_exporter_version
 	local driver_repo_url driver_repo_pkg
+	local cuda_repo_sha256 tools_repo_sha256 driver_repo_sha256
 
 	cp "${SCRIPT_DIR}/nvidia_chroot.sh" "${rootfs_dir}/nvidia_chroot.sh"
 	chmod +x "${rootfs_dir}/nvidia_chroot.sh"
@@ -251,6 +257,9 @@ install_nvidia_driver_packages() {
 
 	driver_repo_url=$(get_package_version_from_kata_yaml "externals.nvidia.driver.repo.${machine_arch}.url")
 	driver_repo_pkg=$(get_package_version_from_kata_yaml "externals.nvidia.driver.repo.${machine_arch}.pkg")
+	cuda_repo_sha256=$(get_package_version_from_kata_yaml "externals.nvidia.cuda.repo.${machine_arch}.sha256")
+	tools_repo_sha256=$(get_package_version_from_kata_yaml "externals.nvidia.tools.repo.${machine_arch}.sha256")
+	driver_repo_sha256=$(get_package_version_from_kata_yaml "externals.nvidia.driver.repo.${machine_arch}.sha256")
 	# Both or neither - fail before anything builds, not an hour later
 	# inside the chroot.
 	if [[ -n "${driver_repo_url}${driver_repo_pkg}" ]] && { [[ -z "${driver_repo_url}" ]] || [[ -z "${driver_repo_pkg}" ]]; }; then
@@ -266,10 +275,13 @@ install_nvidia_driver_packages() {
 	mount --make-rslave ./dev
 	mount -t proc /proc ./proc
 
-	chroot . /bin/bash -c "/nvidia_chroot.sh ${machine_arch} ${NVIDIA_GPU_STACK} \
-		 ${gpu_base_os_version} ${cuda_repo_url} ${cuda_repo_pkg} ${tools_repo_url} ${tools_repo_pkg} ${ctk_version} \
-		 ${dcgm_version} ${dcgm_exporter_version} \
-		 ${driver_repo_url} ${driver_repo_pkg}"
+	# Quoted, so the optional driver repository arguments keep their
+	# positions when empty.
+	chroot . /bin/bash /nvidia_chroot.sh "${machine_arch}" "${NVIDIA_GPU_STACK}" \
+		"${gpu_base_os_version}" "${cuda_repo_url}" "${cuda_repo_pkg}" "${tools_repo_url}" "${tools_repo_pkg}" "${ctk_version}" \
+		"${dcgm_version}" "${dcgm_exporter_version}" \
+		"${driver_repo_url}" "${driver_repo_pkg}" \
+		"${cuda_repo_sha256}" "${tools_repo_sha256}" "${driver_repo_sha256}"
 
 	umount -R ./dev
 	umount ./proc

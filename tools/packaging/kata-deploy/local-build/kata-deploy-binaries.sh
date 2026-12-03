@@ -1451,6 +1451,9 @@ install_qemu_helper() {
 	export qemu_repo
 	qemu_version="$(get_from_kata_deps ".${qemu_version_yaml_path}")"
 	export qemu_version
+	# Empty unless versions.yaml pins the commit the version must resolve to.
+	qemu_commit="$(get_from_kata_deps ".${qemu_version_yaml_path%.*}.commit")"
+	export qemu_commit
 
 	latest_artefact="${qemu_version}-$(calc_qemu_files_sha256sum)"
 	latest_builder_image="$(get_qemu_image_name)"

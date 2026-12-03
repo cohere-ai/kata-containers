@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026 Cohere Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Builds the host release bundle:
+#   - starts from upstream kata-static, pinned in release.yaml
+#   - replaces upstream's QEMU and OVMF with ours, built from source
+#   - removes upstream's NVIDIA guest; the guest release installs ours
+#   - installs our shim
+#   - generates config.d/50-cohere.toml from the host settings in release.yaml
+#
+# Usage: assemble-host.sh <inputs dir> <output dir>
+#
+# <inputs dir>: containerd-shim-kata-v2, kata-static-qemu-tdx-experimental.tar.zst
+# and kata-static-ovmf-tdx.tar.zst.
+# <output dir>: kata-host.tar.zst (an /opt/kata tree to extract at /) and
+# host.json (every input digest).
+
+set -o errexit
+set -o nounset
+set -o pipefail
+
+script_dir="$(dirname "$(readlink -f "$0")")"
+repo_root="$(cd "${script_dir}/../../.." && pwd)"
+pins="${script_dir}/release.yaml"
+inputs="$(readlink -f "${1:?inputs dir}")"
+out="$(readlink -f "${2:?output dir}")"
+
+pin() { yq -e "$1" "${pins}"; }
+dep() { yq -e "$1" "${repo_root}/versions.yaml"; }
+die() { echo "ERROR: $*" >&2; exit 1; }
+sha256() { sha256sum "$1" | cut -d' ' -f1; }
+
+[[ "$(pin .host_release)" == "kata-host-v$(pin .kata_static.version)-cohere."* ]] \
+	|| die "host_release must start with kata-host-v$(pin .kata_static.version)-cohere."
+runtime="$(pin .runtime.name)"
+guest_dir="$(pin .guest.install_dir)"
+qemu_tarball="${inputs}/kata-static-qemu-tdx-experimental.tar.zst"
+ovmf_tarball="${inputs}/kata-static-ovmf-tdx.tar.zst"
+
+work="$(mktemp -d)"
+trap 'rm -rf "${work}"' EXIT
+root="${work}/root"
+share="${root}/opt/kata/share/kata-containers"
+config_dir="${root}/opt/kata/share/defaults/kata-containers/runtimes/${runtime}"
+mkdir -p "${root}" "${out}"
+
+curl -fsSL -o "${work}/kata-static.tar.zst" "$(pin .kata_static.url)"
+echo "$(pin .kata_static.sha256)  ${work}/kata-static.tar.zst" | sha256sum -c -
+tar --zstd --no-same-owner -xf "${work}/kata-static.tar.zst" -C "${root}"
+
+# Upstream's QEMU and OVMF go first, so nothing of theirs survives next to
+# ours.
+rm -rf "${root}/opt/kata/bin/qemu-system-x86_64-tdx-experimental" \
+	"${root}/opt/kata/share/kata-qemu-tdx-experimental" \
+	"${root}/opt/kata/lib/kata-qemu-tdx-experimental" \
+	"${root}/opt/kata/share/ovmf/OVMF.inteltdx.fd"
+tar --zstd --no-same-owner -xf "${qemu_tarball}" -C "${root}"
+tar --zstd --no-same-owner -xf "${ovmf_tarball}" -C "${root}"
+
+# The guest release installs the guest; without one, pods fail to start. In
+# kata-static 4.4.0 these globs match only upstream's NVIDIA guest.
+rm -f "${share}"/*nvidia* "${share}"/*coco-extension*
+
+install -m 0755 "${inputs}/containerd-shim-kata-v2" \
+	"${root}/opt/kata/runtime-rs/bin/containerd-shim-kata-v2"
+
+# The runtime reads config.d next to its config, so the release config gets a
+# directory of its own instead of sharing runtime-rs/config.d.
+mkdir -p "${config_dir}/config.d"
+install -m 0644 \
+	"${root}/opt/kata/share/defaults/kata-containers/runtime-rs/configuration-qemu-nvidia-gpu-tdx-runtime-rs.toml" \
+	"${config_dir}/configuration-${runtime}.toml"
+
+# kernel and image point into the guest directory, so a host without the guest
+# release never falls back to another guest. Upstream's kernel_verity_params
+# and extension paths are left for the guest's drop-in to replace; they do not
+# match any file this bundle ships. The guest pulls images itself
+# (force_guest_pull). The only annotation a pod can set is its init-data,
+# measured into MRCONFIGID; a pod without one gets default-initdata.toml, whose
+# policy denies every agent request.
+cat > "${config_dir}/config.d/50-cohere.toml" <<EOF
+[hypervisor.qemu]
+kernel = "${guest_dir}/vmlinuz-nvidia-gpu.container"
+image = "${guest_dir}/kata-containers-nvidia.img"
+tdx_quote_generation_service_socket_port = $(pin .runtime.qgs_port)
+qmp_connect_timeout_ms = $(pin .runtime.qmp_connect_timeout_ms)
+enable_annotations = ["^cc_init_data$"]
+initdata = '''
+$(cat "${script_dir}/default-initdata.toml")
+'''
+
+[agent.kata]
+image_registry_auth_file = "$(pin .runtime.registry_auth_file)"
+
+[runtime]
+experimental = ["force_guest_pull"]
+EOF
+chmod 0644 "${config_dir}/config.d/50-cohere.toml"
+
+# A broken heredoc would ship a config whose pods have no default policy, and a
+# moved upstream path would leave the config pointing at upstream's QEMU or
+# OVMF, or at nothing.
+python3 - "${config_dir}" "${runtime}" "${root}" <<'EOF'
+import sys, tomllib
+config_dir, runtime, root = sys.argv[1:]
+base = tomllib.load(open(f"{config_dir}/configuration-{runtime}.toml", "rb"))["hypervisor"]["qemu"]
+qemu = tomllib.load(open(f"{config_dir}/config.d/50-cohere.toml", "rb"))["hypervisor"]["qemu"]
+assert "policy.rego" in tomllib.loads(qemu["initdata"])["data"]
+assert base["path"] == "/opt/kata/bin/qemu-system-x86_64-tdx-experimental", base["path"]
+assert base["firmware"] == "/opt/kata/share/ovmf/OVMF.inteltdx.fd", base["firmware"]
+assert base["valid_hypervisor_paths"] == [base["path"]], base["valid_hypervisor_paths"]
+EOF
+for file in bin/qemu-system-x86_64-tdx-experimental share/ovmf/OVMF.inteltdx.fd; do
+	[[ -f "${root}/opt/kata/${file}" ]] || die "/opt/kata/${file} is missing"
+done
+
+tar --sort=name --format=posix \
+	--pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime \
+	--mtime="@$(git -C "${repo_root}" log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner \
+	--zstd -cf "${out}/kata-host.tar.zst" -C "${root}" ./opt
+
+# host.json is what consumers read instead of unpacking the bundle.
+# oci-hpc-images checks bundle_sha256 and config_d_50_cohere_sha256 when it
+# installs.
+jq -n \
+	--arg host_release "$(pin .host_release)" \
+	--arg kata_version "$(pin .kata_static.version)" \
+	--arg commit "$(git -C "${repo_root}" rev-parse HEAD)" \
+	--arg runtime "${runtime}" \
+	--arg guest_dir "${guest_dir}" \
+	--arg kata_static_url "$(pin .kata_static.url)" \
+	--arg kata_static_sha256 "$(pin .kata_static.sha256)" \
+	--arg shim "$(sha256 "${inputs}/containerd-shim-kata-v2")" \
+	--arg qemu_url "$(dep .assets.hypervisor.qemu-tdx-experimental.url)" \
+	--arg qemu_ref "$(dep .assets.hypervisor.qemu-tdx-experimental.tag)" \
+	--arg qemu_commit "$(dep .assets.hypervisor.qemu-tdx-experimental.commit)" \
+	--arg qemu_sha256 "$(sha256 "${qemu_tarball}")" \
+	--arg ovmf_url "$(dep .externals.ovmf.url)" \
+	--arg ovmf_ref "$(dep .externals.ovmf.tdx.version)" \
+	--arg ovmf_commit "$(dep .externals.ovmf.tdx.commit)" \
+	--arg ovmf_sha256 "$(sha256 "${ovmf_tarball}")" \
+	--arg config_sha256 "$(sha256 "${config_dir}/config.d/50-cohere.toml")" \
+	--arg bundle_sha256 "$(sha256 "${out}/kata-host.tar.zst")" \
+	'{
+		schema_version: 1,
+		host_release: $host_release,
+		kata_version: $kata_version,
+		commit: $commit,
+		runtime: $runtime,
+		config_path: ("/opt/kata/share/defaults/kata-containers/runtimes/" + $runtime + "/configuration-" + $runtime + ".toml"),
+		guest_install_dir: $guest_dir,
+		inputs: {
+			kata_static: {url: $kata_static_url, sha256: $kata_static_sha256},
+			shim_sha256: $shim,
+			qemu: {url: $qemu_url, ref: $qemu_ref, commit: $qemu_commit, tarball_sha256: $qemu_sha256},
+			ovmf: {url: $ovmf_url, ref: $ovmf_ref, commit: $ovmf_commit, tarball_sha256: $ovmf_sha256}
+		},
+		config_d_50_cohere_sha256: $config_sha256,
+		bundle_sha256: $bundle_sha256
+	}' > "${out}/host.json"
+
+cat "${out}/host.json"

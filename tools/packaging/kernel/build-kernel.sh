@@ -514,8 +514,13 @@ setup_kernel() {
 			driver_url="${driver_url}${driver_tarball}"
 		fi
 
+		local driver_sha256
+		driver_sha256=$(get_from_kata_deps .externals.nvidia.driver.sha256)
+		[[ "${driver_sha256}" =~ ^[0-9a-f]{64}$ ]] || die "set externals.nvidia.driver.sha256 in versions.yaml"
+
 		info "Downloading NVIDIA driver source code from: ${driver_url}"
-		curl -L -o "${driver_tarball}" "${driver_url}"
+		curl -fL -o "${driver_tarball}" "${driver_url}"
+		echo "${driver_sha256}  ${driver_tarball}" | sha256sum -c - || die "${driver_tarball} does not match externals.nvidia.driver.sha256"
 		rm -rf open-gpu-kernel-modules && mkdir open-gpu-kernel-modules
 		tar -xf "${driver_tarball}" --strip-components=1 -C open-gpu-kernel-modules
 	fi

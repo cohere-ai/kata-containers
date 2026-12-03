@@ -32,9 +32,21 @@ dcgm_exporter_version="${10:?dcgm_exporter_version not specified}"
 # If configured, url and package must both be supplied.
 driver_repo_url="${11:-}"
 driver_repo_pkg="${12:-}"
+# The sha256 of each repository package above, from versions.yaml. The driver
+# one is required only when its repository is configured.
+cuda_repo_sha256="${13:?cuda_repo_sha256 not specified}"
+tools_repo_sha256="${14:?tools_repo_sha256 not specified}"
+driver_repo_sha256="${15:-}"
 APT_INSTALL="apt -o Dpkg::Options::='--force-confdef' -o Dpkg::Options::='--force-confold' -yqq --no-install-recommends install"
 
 export DEBIAN_FRONTEND=noninteractive
+
+fetch_repo_pkg() {
+	local url="$1" pkg="$2" sha256="$3"
+	[[ "${sha256}" =~ ^[0-9a-f]{64}$ ]] || die "no sha256 for ${pkg} in versions.yaml"
+	curl -fsSL -O "${url}/${pkg}"
+	echo "${sha256}  ${pkg}" | sha256sum -c - || die "${pkg} does not match its sha256 in versions.yaml"
+}
 
 is_feature_enabled() {
 	local feature="$1"
@@ -126,11 +138,11 @@ setup_apt_repositories() {
 	CHROOT_EOF
 
 	# Tools repository is always needed for toolkit, DCGM and other helpers
-	curl -fsSL -O "${tools_repo_url}/${tools_repo_pkg}"
+	fetch_repo_pkg "${tools_repo_url}" "${tools_repo_pkg}" "${tools_repo_sha256}"
 	dpkg -i "${tools_repo_pkg}" && rm -f "${tools_repo_pkg}"
 
 	# Remote or local CUDA repository
-	curl -fsSL -O "${cuda_repo_url}/${cuda_repo_pkg}"
+	fetch_repo_pkg "${cuda_repo_url}" "${cuda_repo_pkg}" "${cuda_repo_sha256}"
 	dpkg -i "${cuda_repo_pkg}" && rm -f "${cuda_repo_pkg}"
 
 	# Drivers released separately from the toolkit ship their userspace
@@ -147,7 +159,7 @@ setup_apt_repositories() {
 	if [[ -n "${driver_repo_url}" || -n "${driver_repo_pkg}" ]]; then
 		[[ -n "${driver_repo_url}" && -n "${driver_repo_pkg}" ]] || \
 			die "driver repository misconfigured: url='${driver_repo_url}' pkg='${driver_repo_pkg}' - set both or neither"
-		curl -fsSL -O "${driver_repo_url}/${driver_repo_pkg}"
+		fetch_repo_pkg "${driver_repo_url}" "${driver_repo_pkg}" "${driver_repo_sha256}"
 		dpkg -i "${driver_repo_pkg}" && rm -f "${driver_repo_pkg}"
 	fi
 

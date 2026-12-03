@@ -1,0 +1,229 @@
+# Builds the host release: the Kata bundle (shim, QEMU, OVMF and runtime
+# config) that cohere-ai/oci-hpc-images installs into the B200 confidential
+# computing OS image. It ships no guest; cohere-kata-guest-release.yaml does.
+#   - builds the shim
+#   - builds QEMU and OVMF from the commits versions.yaml pins
+#   - assembles them over upstream kata-static with our runtime config
+#   - publishes it with build provenance: kata-host-v* tags to
+#     ghcr.io/cohere-ai/kata-containers/kata-host, manual runs to kata-host-dev
+#
+#   build-shim --------\
+#                       +-> assemble -> publish
+#   build-hypervisor --/
+#
+# Pull requests build only the shim; pushes to cohere-* stop after assembling.
+name: Kata host release (Cohere)
+
+on:
+  push:
+    branches:
+      - "cohere-*"
+    tags:
+      - "kata-host-v*"
+  pull_request:
+    branches:
+      - "cohere-*"
+  workflow_dispatch:
+
+permissions: {}
+
+# A tag or branch run is never cancelled, so a release always finishes once
+# started.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Build from source: upstream's cached artefacts are keyed by upstream
+  # branches, not by this fork.
+  USE_CACHE: "no"
+  # Upstream's build scripts must not push anything to upstream's registries
+  # or treat this as an upstream release.
+  PUSH_TO_REGISTRY: "no"
+  RELEASE: "no"
+
+jobs:
+  # The host-side runtime-rs shim. musl links it statically, so it runs on the
+  # host regardless of the host's glibc.
+  build-shim:
+    name: build-shim (x86_64, musl)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install yq
+        run: ./ci/install_yq.sh
+        env:
+          INSTALL_IN_GOPATH: false
+
+      - name: Install system deps
+        run: sudo apt-get update && sudo apt-get -y install musl-tools protobuf-compiler cmake clang
+
+      - name: Install rust
+        run: |
+          ./tests/install_rust.sh
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Build containerd-shim-kata-v2
+        working-directory: src/runtime-rs
+        run: make runtime BUILD_TYPE=release ARCH=x86_64 LIBC=musl
+
+      - name: Collect the shim
+        run: |
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-musl/release/containerd-shim-kata-v2 dist/
+          cd dist
+          sha256sum containerd-shim-kata-v2 | tee containerd-shim-kata-v2.sha256
+          echo "\`$(cat containerd-shim-kata-v2.sha256)\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Store the shim
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: containerd-shim-kata-v2-x86_64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 90
+
+  # OVMF sets the guest's MRTD and QEMU's ACPI tables RTMR0. Each build fails
+  # unless its branch or tag is still at the commit versions.yaml pins.
+  build-hypervisor:
+    name: build-hypervisor
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        asset:
+          - qemu-tdx-experimental
+          - ovmf-tdx
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the build derives versions from the commit history
+          persist-credentials: false
+
+      - name: Build ${{ matrix.asset }}
+        run: |
+          make "${KATA_ASSET}-tarball"
+          mkdir -p kata-build && cp "$(readlink -f build)/kata-static-${KATA_ASSET}.tar.zst" kata-build/
+          sha256sum "kata-build/kata-static-${KATA_ASSET}.tar.zst" | tee -a "${GITHUB_STEP_SUMMARY}"
+        env:
+          KATA_ASSET: ${{ matrix.asset }}
+
+      - name: Store ${{ matrix.asset }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: kata-host-${{ matrix.asset }}
+          path: kata-build/kata-static-${{ matrix.asset }}.tar.zst
+          retention-days: 30
+          if-no-files-found: error
+
+  # Combines the shim, QEMU, OVMF and the pinned inputs in release.yaml into
+  # the one bundle hosts install. See tools/packaging/cohere/assemble-host.sh.
+  assemble:
+    name: assemble
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: [build-shim, build-hypervisor]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install yq
+        run: ./ci/install_yq.sh
+        env:
+          INSTALL_IN_GOPATH: false
+
+      - name: Get the shim
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: containerd-shim-kata-v2-x86_64
+          path: inputs
+
+      - name: Get QEMU and OVMF
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: kata-host-*
+          path: inputs
+          merge-multiple: true
+
+      - name: Assemble the host release
+        run: ./tools/packaging/cohere/assemble-host.sh inputs dist
+
+      - name: Store the host release
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: kata-host
+          path: dist/
+          retention-days: 30
+          if-no-files-found: error
+
+  # One OCI artifact with two layers: the bundle hosts install, and host.json
+  # (its inputs and the sha256 hosts check before installing). See
+  # tools/packaging/cohere/publish.sh for where it goes and how consumers check
+  # it.
+  publish:
+    name: publish
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/kata-host-v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: assemble
+    permissions:
+      contents: read
+      packages: write # push the release to ghcr.io
+      id-token: write # sign the provenance
+      attestations: write # store the provenance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # publish.sh checks a tag is on a cohere-* branch
+          persist-credentials: false
+
+      - uses: oras-project/setup-oras@5e2f2482b30b0cb3e14e67f89a80c88c659a7c63 # v2.0.3
+
+      - name: Get the host release
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: kata-host
+          path: dist
+
+      # Guests record the host_release they were built for, so a tag must be
+      # the one release.yaml pins.
+      - name: Check the tag
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          host_release="$(jq -r .host_release dist/host.json)"
+          if [[ "${GITHUB_REF_NAME}" != "${host_release}" ]]; then
+            echo "::error::this commit's release.yaml pins host_release ${host_release}, not ${GITHUB_REF_NAME}"
+            exit 1
+          fi
+
+      - name: Push the host release
+        id: push
+        working-directory: dist
+        run: |
+          "${GITHUB_WORKSPACE}/tools/packaging/cohere/publish.sh" kata-host application/vnd.cohere.kata.host \
+            --annotation "com.cohere.kata.version=$(jq -r .kata_version host.json)" \
+            kata-host.tar.zst:application/vnd.cohere.kata.host.tar+zstd \
+            host.json:application/vnd.cohere.kata.host+json
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - uses: actions/attest-build-provenance@ef244123eb79f2f7a7e75d99086184180e6d0018 # v1.4.4
+        with:
+          subject-name: ${{ steps.push.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
