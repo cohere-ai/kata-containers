@@ -35,7 +35,7 @@ sha256() { sha256sum "$1" | cut -d' ' -f1; }
 [[ "$(pin .host_release)" == "kata-host-v$(pin .kata_static.version)-cohere."* ]] \
 	|| die "host_release must start with kata-host-v$(pin .kata_static.version)-cohere."
 runtime="$(pin .runtime.name)"
-guest_dir="$(pin .guest.install_dir)"
+guest_root="$(pin .guest.install_root)"
 qemu_tarball="${inputs}/kata-static-qemu-tdx-experimental.tar.zst"
 ovmf_tarball="${inputs}/kata-static-ovmf-tdx.tar.zst"
 
@@ -73,17 +73,17 @@ install -m 0644 \
 	"${root}/opt/kata/share/defaults/kata-containers/runtime-rs/configuration-qemu-nvidia-gpu-tdx-runtime-rs.toml" \
 	"${config_dir}/configuration-${runtime}.toml"
 
-# kernel and image point into the guest directory, so a host without the guest
-# release never falls back to another guest. Upstream's kernel_verity_params
-# and extension paths are left for the guest's drop-in to replace; they do not
-# match any file this bundle ships. The guest pulls images itself
-# (force_guest_pull). The only annotation a pod can set is its init-data,
-# measured into MRCONFIGID; a pod without one gets default-initdata.toml, whose
-# policy denies every agent request.
+# kernel and image point directly under the guests' root, where no guest
+# installs, so a host without the guest release never falls back to another
+# guest. Upstream's kernel_verity_params and extension paths are left for the
+# guest's drop-in to replace; they do not match any file this bundle ships.
+# The guest pulls images itself (force_guest_pull). The only annotation a pod
+# can set is its init-data, measured into MRCONFIGID; a pod without one gets
+# default-initdata.toml, whose policy denies every agent request.
 cat > "${config_dir}/config.d/50-cohere.toml" <<EOF
 [hypervisor.qemu]
-kernel = "${guest_dir}/vmlinuz-nvidia-gpu.container"
-image = "${guest_dir}/kata-containers-nvidia.img"
+kernel = "${guest_root}/vmlinuz-nvidia-gpu.container"
+image = "${guest_root}/kata-containers-nvidia.img"
 tdx_quote_generation_service_socket_port = $(pin .runtime.qgs_port)
 qmp_connect_timeout_ms = $(pin .runtime.qmp_connect_timeout_ms)
 enable_annotations = ["^cc_init_data$"]
@@ -129,7 +129,7 @@ jq -n \
 	--arg kata_version "$(pin .kata_static.version)" \
 	--arg commit "$(git -C "${repo_root}" rev-parse HEAD)" \
 	--arg runtime "${runtime}" \
-	--arg guest_dir "${guest_dir}" \
+	--arg guest_root "${guest_root}" \
 	--arg kata_static_url "$(pin .kata_static.url)" \
 	--arg kata_static_sha256 "$(pin .kata_static.sha256)" \
 	--arg shim "$(sha256 "${inputs}/containerd-shim-kata-v2")" \
@@ -150,7 +150,7 @@ jq -n \
 		commit: $commit,
 		runtime: $runtime,
 		config_path: ("/opt/kata/share/defaults/kata-containers/runtimes/" + $runtime + "/configuration-" + $runtime + ".toml"),
-		guest_install_dir: $guest_dir,
+		guest_install_root: $guest_root,
 		inputs: {
 			kata_static: {url: $kata_static_url, sha256: $kata_static_sha256},
 			shim_sha256: $shim,

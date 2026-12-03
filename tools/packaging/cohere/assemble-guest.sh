@@ -8,9 +8,13 @@
 #   - the CoCo extension pinned in release.yaml, after checking its provenance
 #   - the runtime config drop-in (guest.drop_in in release.yaml): kernel,
 #     image, kernel params, dm-verity params and extensions, at their paths
-#     under guest.install_dir
-#   - guest.json: the host release it is for, where to install it, its inputs,
-#     and the sha256 of every other file
+#     under <guest.install_root>/<guest_id>
+#   - guest.json: the host release it is for, its guest_id, where to install
+#     it, its inputs, and the sha256 of every other file
+#
+# guest_id is the sha256 of `sha256sum` output for the kernel and the three
+# images, in file name order. It names the install directory, so the drop-in
+# can carry absolute paths without knowing its own OCI digest.
 #
 # Usage: assemble-guest.sh <inputs dir> <output dir>
 #
@@ -36,7 +40,7 @@ kernel=vmlinuz-nvidia-gpu.container
 image=kata-containers-nvidia.img
 gpu_extension=kata-containers-nvidia-gpu-extension.img
 coco_extension=kata-containers-coco-extension.img
-install_dir="$(pin .guest.install_dir)"
+install_root="$(pin .guest.install_root)"
 drop_in="$(pin .guest.drop_in)"
 runtime="$(pin .runtime.name)"
 
@@ -68,6 +72,9 @@ for file in "${kernel}" "${image}" "${gpu_extension}" "${coco_extension}"; do
 	[[ -f "${share}/${file}" ]] || die "${file} is missing from the guest inputs"
 	install -m 0644 "$(readlink -f "${share}/${file}")" "${out}/${file}"
 done
+guest_id="$(cd "${out}" && printf '%s\n' "${kernel}" "${image}" "${gpu_extension}" "${coco_extension}" \
+	| LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)"
+install_dir="${install_root}/${guest_id}"
 
 # Each image's dm-verity parameters, written by its build. The runtime puts
 # them on the kernel command line, so they are measured into RTMR2.
@@ -130,6 +137,7 @@ jq -n \
 	--arg commit "$(git -C "${repo_root}" rev-parse HEAD)" \
 	--arg driver "$(yq -e .externals.nvidia.driver.version "${repo_root}/versions.yaml")" \
 	--arg runtime "${runtime}" \
+	--arg guest_id "${guest_id}" \
 	--arg install_dir "${install_dir}" \
 	--arg config_d "/opt/kata/share/defaults/kata-containers/runtimes/${runtime}/config.d" \
 	--arg drop_in "${drop_in}" \
@@ -143,6 +151,7 @@ jq -n \
 		commit: $commit,
 		nvidia_driver_version: $driver,
 		runtime: $runtime,
+		guest_id: $guest_id,
 		install_dir: $install_dir,
 		config_d: $config_d,
 		drop_in: $drop_in,

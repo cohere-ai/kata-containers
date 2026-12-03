@@ -37,9 +37,11 @@ coco_extension:
   signer_workflow: "cohere-ai/guest-components/.github/workflows/coco-extension-image.yml"
 
 guest:
-  # Where hosts install the guest. The host release points its kernel and image
-  # here, so a host with no guest installed fails to start pods.
-  install_dir: "/opt/kata/share/kata-containers/guest"
+  # Each guest is installed in <install_root>/<guest_id>, named by its files,
+  # so several guests can share a host. The host release points its kernel
+  # and image directly under install_root, where no guest installs, so a host
+  # with no guest fails to start pods.
+  install_root: "/opt/kata/share/kata-containers/guests"
   # The guest's runtime config drop-in, installed into the runtime's config.d.
   # Named to sort after the host's 50-cohere.toml.
   drop_in: "60-cohere-guest.toml"
