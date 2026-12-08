@@ -366,6 +366,7 @@ jobs:
             echo '```sh'
             echo "gh attestation verify oci://${IMAGE}@${DIGEST} \\"
             echo "  --repo ${GITHUB_REPOSITORY} \\"
+            echo "  --source-ref refs/tags/${GITHUB_REF_NAME} \\"
             echo "  --signer-workflow ${GITHUB_REPOSITORY}/.github/workflows/cohere-kata-guest-release.yaml"
             echo '```'
           } > notes.md
