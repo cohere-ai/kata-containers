@@ -1781,6 +1781,15 @@ pub struct Hypervisor {
     #[serde(default)]
     pub guest_extension_images: Vec<GuestExtensionImage>,
 
+    /// Command that installs the guest release a sandbox names in the
+    /// `guest_digest` annotation, run with the digest as its last argument.
+    /// It prints the path of the guest's runtime config drop-in, which may
+    /// set only the guest's kernel, image, kernel parameters, dm-verity
+    /// parameters and extension images, all in the drop-in's directory.
+    /// Empty: sandboxes cannot choose a guest.
+    #[serde(default)]
+    pub guest_fetcher: Vec<String>,
+
     /// Guest virtual CPU configuration information.
     #[serde(default, flatten)]
     pub cpu_info: CpuInfo,
