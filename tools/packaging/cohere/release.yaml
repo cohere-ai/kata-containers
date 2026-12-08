@@ -63,9 +63,9 @@ guest_fetch:
   tag_prefix: "kata-guest-v"
   # Which guest each digest installed, the locks, and the Sigstore trust root.
   state_dir: "/var/lib/kata-guest-fetch"
-  # A guest's first pull took about 20 s; kubelet gives RunPodSandbox 4
-  # minutes by default.
-  timeout_seconds: 300
+  # A guest's first pull took about 20 s. Under the 4 minutes kubelet gives
+  # RunPodSandbox by default, so a download never outlives the pod's start.
+  timeout_seconds: 200
   max_bytes: 4294967296
 
 # Host settings written to config.d/50-cohere.toml.
