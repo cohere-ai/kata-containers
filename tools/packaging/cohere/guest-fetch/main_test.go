@@ -30,6 +30,12 @@ const (
 	releaseKernelParams = "cgroup_no_v1=all pci=realloc pci=nocrs pci=assign-busses nvrc.smi.srs=1 agent.guest_components_rest_api=all agent.require_initdata=true"
 )
 
+var releaseProvenance = provenance{
+	Tag:    "kata-guest-v4.4.0-cohere.1",
+	Commit: "96171a41e204884d1cca8f73f19e0486338235c2",
+	Run:    "https://github.com/cohere-ai/kata-containers/actions/runs/47155643055/attempts/1",
+}
+
 func releaseConfig(t *testing.T) *config {
 	return &config{
 		Repository:       "ghcr.io/cohere-ai/kata-containers/kata-guest",
@@ -91,9 +97,12 @@ func TestSignatureVerifier(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = v.verify(bundleJSON, tc.digest)
+			prov, err := v.verify(bundleJSON, tc.digest)
 			if tc.want == "" && err != nil {
 				t.Fatalf("verify: %v", err)
+			}
+			if tc.want == "" && prov != releaseProvenance {
+				t.Fatalf("provenance = %+v", prov)
 			}
 			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("verify = %v, want an error about %s", err, tc.want)
@@ -113,11 +122,13 @@ type fakeRelease struct {
 
 const fakeBundle = `{"fake": "bundle"}`
 
-func verifyFake(bundleJSON []byte, _ digest.Digest) error {
+var fakeProvenance = provenance{Tag: "kata-guest-v0.0.0-test", Commit: "0123456789abcdef0123456789abcdef01234567", Run: "https://example.com/run/1"}
+
+func verifyFake(bundleJSON []byte, _ digest.Digest) (provenance, error) {
 	if string(bundleJSON) != fakeBundle {
-		return errors.New("bad bundle")
+		return provenance{}, errors.New("bad bundle")
 	}
-	return nil
+	return fakeProvenance, nil
 }
 
 func newFakeRelease(cfg *config) *fakeRelease {
@@ -196,13 +207,17 @@ func TestInstall(t *testing.T) {
 	cfg := releaseConfig(t)
 	release := newFakeRelease(cfg)
 	store, d := release.push(t)
-	path, err := install(context.Background(), cfg, store, verifyFake, d)
+	path, rec, err := install(context.Background(), cfg, store, verifyFake, d)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(cfg.InstallRoot, release.guest["guest_id"].(string))
+	id := release.guest["guest_id"].(string)
+	dir := filepath.Join(cfg.InstallRoot, id)
 	if path != filepath.Join(dir, cfg.DropIn) {
 		t.Fatalf("path = %s", path)
+	}
+	if want := (record{GuestID: id, Provenance: fakeProvenance}); rec != want {
+		t.Fatalf("record = %+v, want %+v", rec, want)
 	}
 	for name, data := range release.files {
 		got, err := os.ReadFile(filepath.Join(dir, name))
@@ -217,10 +232,11 @@ func TestInstall(t *testing.T) {
 		}
 	}
 
-	// A digest installed before is not fetched or verified again.
-	again, err := install(context.Background(), cfg, memory.New(), nil, d)
-	if err != nil || again != path {
-		t.Fatalf("second install = %s, %v", again, err)
+	// A digest installed before is not fetched or verified again, and still
+	// reports where it was built.
+	again, againRec, err := install(context.Background(), cfg, memory.New(), nil, d)
+	if err != nil || again != path || againRec != rec {
+		t.Fatalf("second install = %s, %+v, %v", again, againRec, err)
 	}
 }
 
@@ -228,14 +244,14 @@ func TestInstallReusesTheSameFiles(t *testing.T) {
 	cfg := releaseConfig(t)
 	release := newFakeRelease(cfg)
 	store, d := release.push(t)
-	first, err := install(context.Background(), cfg, store, verifyFake, d)
+	first, _, err := install(context.Background(), cfg, store, verifyFake, d)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(filepath.Join(cfg.StateDir, "oci")); err != nil {
 		t.Fatal(err)
 	}
-	second, err := install(context.Background(), cfg, store, verifyFake, d)
+	second, _, err := install(context.Background(), cfg, store, verifyFake, d)
 	if err != nil || second != first {
 		t.Fatalf("install = %s, %v", second, err)
 	}
@@ -246,7 +262,7 @@ func TestInstallReusesTheSameFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(filepath.Dir(first), "vmlinuz"), []byte("other"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := install(context.Background(), cfg, store, verifyFake, d); err == nil {
+	if _, _, err := install(context.Background(), cfg, store, verifyFake, d); err == nil {
 		t.Fatal("installed over other files")
 	}
 }
@@ -291,7 +307,7 @@ func TestInstallRejects(t *testing.T) {
 			release := newFakeRelease(cfg)
 			tc.edit(cfg, release)
 			store, d := release.push(t)
-			_, err := install(context.Background(), cfg, store, verifyFake, d)
+			_, _, err := install(context.Background(), cfg, store, verifyFake, d)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("install = %v, want an error about %q", err, tc.want)
 			}
@@ -314,7 +330,7 @@ func TestInstallRejectsAnotherArtifact(t *testing.T) {
 	if err := store.Tag(ctx, manifest, manifest.Digest.String()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := install(ctx, cfg, store, verifyFake, manifest.Digest); err == nil || !strings.Contains(err.Error(), guestArtifactType) {
+	if _, _, err := install(ctx, cfg, store, verifyFake, manifest.Digest); err == nil || !strings.Contains(err.Error(), guestArtifactType) {
 		t.Fatalf("install = %v", err)
 	}
 }

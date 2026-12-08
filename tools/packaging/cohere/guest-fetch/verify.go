@@ -58,26 +58,31 @@ func newSignatureVerifier(cfg *config, trusted root.TrustedMaterial) (*signature
 	return &signatureVerifier{verifier: v, identity: identity, refPrefix: refPrefix}, nil
 }
 
-func (s *signatureVerifier) verify(bundleJSON []byte, d digest.Digest) error {
+func (s *signatureVerifier) verify(bundleJSON []byte, d digest.Digest) (provenance, error) {
 	var b bundle.Bundle
 	if err := b.UnmarshalJSON(bundleJSON); err != nil {
-		return err
+		return provenance{}, err
 	}
 	sum, err := hex.DecodeString(d.Encoded())
 	if err != nil {
-		return err
+		return provenance{}, err
 	}
 	res, err := s.verifier.Verify(&b, verify.NewPolicy(
 		verify.WithArtifactDigest(string(d.Algorithm()), sum),
 		verify.WithCertificateIdentity(s.identity)))
 	if err != nil {
-		return err
+		return provenance{}, err
 	}
 	if res.Statement == nil || res.Statement.PredicateType != slsaProvenanceV1 {
-		return fmt.Errorf("not %s provenance", slsaProvenanceV1)
+		return provenance{}, fmt.Errorf("not %s provenance", slsaProvenanceV1)
 	}
-	if ref := res.Signature.Certificate.SourceRepositoryRef; !strings.HasPrefix(ref, s.refPrefix) {
-		return fmt.Errorf("built from %s, not a %s* tag", ref, s.refPrefix)
+	cert := res.Signature.Certificate
+	if !strings.HasPrefix(cert.SourceRepositoryRef, s.refPrefix) {
+		return provenance{}, fmt.Errorf("built from %s, not a %s* tag", cert.SourceRepositoryRef, s.refPrefix)
 	}
-	return nil
+	return provenance{
+		Tag:    strings.TrimPrefix(cert.SourceRepositoryRef, "refs/tags/"),
+		Commit: cert.SourceRepositoryDigest,
+		Run:    cert.RunInvocationURI,
+	}, nil
 }
