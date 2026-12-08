@@ -14,7 +14,10 @@
 //   - guest.json says it is for this host release and runtime, its files
 //     match guest.json, and its guest_id is recomputed from them
 //
-// Usage: kata-guest-fetch --config <file> sha256:<hex>
+// "kata-guest-fetch --config <file> gc" removes the guests no sandbox can
+// still need; the host runs it from a systemd timer.
+//
+// Usage: kata-guest-fetch --config <file> sha256:<hex>|gc
 package main
 
 import (
@@ -58,6 +61,14 @@ type config struct {
 	TimeoutSeconds int    `json:"timeout_seconds"`
 	// MaxBytes bounds the size of one guest's files.
 	MaxBytes int64 `json:"max_bytes"`
+	// gc keeps the guests ConfigD's drop-ins point at, and those named by
+	// the OCI specs of the containerd tasks in TaskDir/<namespace>/<id>.
+	ConfigD string `json:"config_d"`
+	TaskDir string `json:"task_dir"`
+	// gc removes the other guests unused for KeepUnusedHours, then more
+	// while all installed guests take more than MaxTotalBytes.
+	KeepUnusedHours int   `json:"keep_unused_hours"`
+	MaxTotalBytes   int64 `json:"max_total_bytes"`
 }
 
 var fileName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
@@ -66,8 +77,19 @@ func main() {
 	configPath := flag.String("config", "", "the host release's kata-guest-fetch config")
 	flag.Parse()
 	if *configPath == "" || flag.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: kata-guest-fetch --config <file> sha256:<hex>")
+		fmt.Fprintln(os.Stderr, "usage: kata-guest-fetch --config <file> sha256:<hex>|gc")
 		os.Exit(2)
+	}
+	if flag.Arg(0) == "gc" {
+		cfg, err := loadConfig(*configPath)
+		if err == nil {
+			err = gc(cfg, time.Now())
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "kata-guest-fetch gc: %v\n", err)
+			os.Exit(1)
+		}
+		return
 	}
 	path, rec, err := run(*configPath, flag.Arg(0))
 	if err != nil {
@@ -139,7 +161,10 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf("%s: %s is empty", path, name)
 		}
 	}
-	for name, v := range map[string]string{"install_root": cfg.InstallRoot, "state_dir": cfg.StateDir} {
+	for name, v := range map[string]string{
+		"install_root": cfg.InstallRoot, "state_dir": cfg.StateDir,
+		"config_d": cfg.ConfigD, "task_dir": cfg.TaskDir,
+	} {
 		if !filepath.IsAbs(v) || filepath.Clean(v) != v {
 			return nil, fmt.Errorf("%s: %s must be a clean absolute path", path, name)
 		}
@@ -147,8 +172,8 @@ func loadConfig(path string) (*config, error) {
 	if !fileName.MatchString(cfg.DropIn) {
 		return nil, fmt.Errorf("%s: drop_in must be a file name", path)
 	}
-	if cfg.TimeoutSeconds <= 0 || cfg.MaxBytes <= 0 {
-		return nil, fmt.Errorf("%s: timeout_seconds and max_bytes must be positive", path)
+	if cfg.TimeoutSeconds <= 0 || cfg.MaxBytes <= 0 || cfg.KeepUnusedHours <= 0 || cfg.MaxTotalBytes <= 0 {
+		return nil, fmt.Errorf("%s: timeout_seconds, max_bytes, keep_unused_hours and max_total_bytes must be positive", path)
 	}
 	return &cfg, nil
 }

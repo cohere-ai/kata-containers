@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/opencontainers/go-digest"
@@ -65,24 +66,30 @@ type guestRelease struct {
 }
 
 // install installs guest d unless a previous run did, and returns the path
-// of its drop-in and its record.
+// of its drop-in and its record. Its record's mtime is when gc last saw the
+// guest used.
 func install(ctx context.Context, cfg *config, src oras.ReadOnlyGraphTarget, verify verifyFunc, d digest.Digest) (string, record, error) {
 	indexDir := filepath.Join(cfg.StateDir, "oci")
 	index := filepath.Join(indexDir, d.Encoded())
-	if path, rec, ok := installed(cfg, index); ok {
-		return path, rec, nil
-	}
 	if err := os.MkdirAll(indexDir, 0o700); err != nil {
 		return "", record{}, err
 	}
-	unlock, err := lock(index + ".lock")
+	unlockGC, err := lock(filepath.Join(cfg.StateDir, gcLock), syscall.LOCK_SH)
+	if err != nil {
+		return "", record{}, err
+	}
+	defer unlockGC()
+	if path, rec, ok := installed(cfg, index); ok {
+		return path, rec, touch(index)
+	}
+	unlock, err := lock(index+".lock", syscall.LOCK_EX)
 	if err != nil {
 		return "", record{}, err
 	}
 	defer unlock()
 	// Sandboxes started together wait for the first one's download.
 	if path, rec, ok := installed(cfg, index); ok {
-		return path, rec, nil
+		return path, rec, touch(index)
 	}
 
 	desc, manifest, err := fetchManifest(ctx, src, d)
@@ -384,12 +391,17 @@ func checkFiles(dir string, files map[string]string) error {
 	return nil
 }
 
-func lock(path string) (func(), error) {
+func touch(path string) error {
+	now := time.Now()
+	return os.Chtimes(path, now, now)
+}
+
+func lock(path string, how int) (func(), error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err := syscall.Flock(int(f.Fd()), how); err != nil {
 		f.Close()
 		return nil, err
 	}

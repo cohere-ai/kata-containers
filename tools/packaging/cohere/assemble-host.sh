@@ -8,6 +8,7 @@
 #   - replaces upstream's QEMU and OVMF with ours, built from source
 #   - removes upstream's NVIDIA guest; the guest release installs ours
 #   - installs our shim, and kata-guest-fetch with its config from release.yaml
+#     and the systemd timer that removes unused guests
 #   - generates config.d/50-cohere.toml from the host settings in release.yaml
 #
 # Usage: assemble-host.sh <inputs dir> <output dir>
@@ -38,6 +39,7 @@ runtime="$(pin .runtime.name)"
 guest_root="$(pin .guest.install_root)"
 guest_fetch="/opt/kata/bin/kata-guest-fetch"
 guest_fetch_config="/opt/kata/share/defaults/kata-containers/runtimes/${runtime}/kata-guest-fetch.json"
+guest_units="/opt/kata/share/kata-guest-fetch/systemd"
 qemu_tarball="${inputs}/kata-static-qemu-tdx-experimental.tar.zst"
 ovmf_tarball="${inputs}/kata-static-ovmf-tdx.tar.zst"
 
@@ -81,9 +83,38 @@ yq -o json -e '.guest_fetch' "${pins}" | jq \
 	--arg runtime "${runtime}" \
 	--arg install_root "${guest_root}" \
 	--arg drop_in "$(pin .guest.drop_in)" \
-	'. + {host_release: $host_release, runtime: $runtime, install_root: $install_root, drop_in: $drop_in}' \
+	--arg config_d "${config_dir#"${root}"}/config.d" \
+	'. + {host_release: $host_release, runtime: $runtime, install_root: $install_root, drop_in: $drop_in, config_d: $config_d}' \
 	> "${root}${guest_fetch_config}"
 chmod 0644 "${root}${guest_fetch_config}"
+
+# Consumers link these into systemd and enable the timer.
+units="${root}${guest_units}"
+mkdir -p "${units}"
+cat > "${units}/kata-guest-gc.service" <<EOF
+[Unit]
+Description=Remove the Kata guests no sandbox needs
+After=containerd.service
+
+[Service]
+Type=oneshot
+ExecStart=${guest_fetch} --config ${guest_fetch_config} gc
+Nice=10
+IOSchedulingClass=idle
+EOF
+cat > "${units}/kata-guest-gc.timer" <<EOF
+[Unit]
+Description=Remove the Kata guests no sandbox needs, hourly
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=1h
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target
+EOF
+chmod 0644 "${units}"/kata-guest-gc.*
 
 # kernel and image point directly under the guests' root, where no guest
 # installs, so a host without the guest release never falls back to another
@@ -125,7 +156,9 @@ qemu = tomllib.load(open(f"{config_dir}/config.d/50-cohere.toml", "rb"))["hyperv
 assert "policy.rego" in tomllib.loads(qemu["initdata"])["data"]
 fetcher, flag, config = qemu["guest_fetcher"]
 assert os.access(root + fetcher, os.X_OK) and flag == "--config", qemu["guest_fetcher"]
-assert json.load(open(root + config))["tag_prefix"], config
+fetch = json.load(open(root + config))
+assert fetch["tag_prefix"], config
+assert os.path.isdir(root + fetch["config_d"]), fetch["config_d"]
 assert base["path"] == "/opt/kata/bin/qemu-system-x86_64-tdx-experimental", base["path"]
 assert base["firmware"] == "/opt/kata/share/ovmf/OVMF.inteltdx.fd", base["firmware"]
 assert base["valid_hypervisor_paths"] == [base["path"]], base["valid_hypervisor_paths"]
@@ -148,6 +181,7 @@ jq -n \
 	--arg commit "$(git -C "${repo_root}" rev-parse HEAD)" \
 	--arg runtime "${runtime}" \
 	--arg guest_root "${guest_root}" \
+	--arg guest_units "${guest_units}" \
 	--arg kata_static_url "$(pin .kata_static.url)" \
 	--arg kata_static_sha256 "$(pin .kata_static.sha256)" \
 	--arg shim "$(sha256 "${inputs}/containerd-shim-kata-v2")" \
@@ -170,6 +204,7 @@ jq -n \
 		runtime: $runtime,
 		config_path: ("/opt/kata/share/defaults/kata-containers/runtimes/" + $runtime + "/configuration-" + $runtime + ".toml"),
 		guest_install_root: $guest_root,
+		guest_gc_systemd_dir: $guest_units,
 		inputs: {
 			kata_static: {url: $kata_static_url, sha256: $kata_static_sha256},
 			shim_sha256: $shim,

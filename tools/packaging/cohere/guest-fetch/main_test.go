@@ -13,7 +13,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -49,6 +51,10 @@ func releaseConfig(t *testing.T) *config {
 		StateDir:         filepath.Join(t.TempDir(), "state"),
 		TimeoutSeconds:   60,
 		MaxBytes:         1 << 20,
+		ConfigD:          filepath.Join(t.TempDir(), "config.d"),
+		TaskDir:          filepath.Join(t.TempDir(), "tasks"),
+		KeepUnusedHours:  168,
+		MaxTotalBytes:    1 << 30,
 	}
 }
 
@@ -132,8 +138,12 @@ func verifyFake(bundleJSON []byte, _ digest.Digest) (provenance, error) {
 }
 
 func newFakeRelease(cfg *config) *fakeRelease {
+	return newFakeReleaseWithKernel(cfg, "kernel")
+}
+
+func newFakeReleaseWithKernel(cfg *config, kernel string) *fakeRelease {
 	files := map[string][]byte{
-		"vmlinuz":    []byte("kernel"),
+		"vmlinuz":    []byte(kernel),
 		"root.img":   []byte("root image"),
 		cfg.DropIn:   []byte("[hypervisor.qemu]\nkernel_params = \"agent.require_initdata=true\"\n"),
 		"extra.img":  []byte("extension"),
@@ -232,11 +242,150 @@ func TestInstall(t *testing.T) {
 		}
 	}
 
-	// A digest installed before is not fetched or verified again, and still
-	// reports where it was built.
+	// A digest installed before is not fetched or verified again, still
+	// reports where it was built, and counts as used.
+	index := filepath.Join(cfg.StateDir, "oci", d.Encoded())
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(index, old, old); err != nil {
+		t.Fatal(err)
+	}
 	again, againRec, err := install(context.Background(), cfg, memory.New(), nil, d)
 	if err != nil || again != path || againRec != rec {
 		t.Fatalf("second install = %s, %+v, %v", again, againRec, err)
+	}
+	if fi, err := os.Stat(index); err != nil || time.Since(fi.ModTime()) > time.Minute {
+		t.Fatalf("record not touched: %v", err)
+	}
+}
+
+// installFake installs a guest whose kernel is kernel and sets when it was
+// last used.
+func installFake(t *testing.T, cfg *config, kernel string, lastUsed time.Time) (*memory.Store, digest.Digest, string) {
+	release := newFakeReleaseWithKernel(cfg, kernel)
+	store, d := release.push(t)
+	if _, _, err := install(context.Background(), cfg, store, verifyFake, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(cfg.StateDir, "oci", d.Encoded()), lastUsed, lastUsed); err != nil {
+		t.Fatal(err)
+	}
+	return store, d, release.guest["guest_id"].(string)
+}
+
+func writeFile(t *testing.T, path, data string) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeTask(t *testing.T, cfg *config, id string, d digest.Digest) {
+	spec, _ := json.Marshal(map[string]any{"annotations": map[string]string{guestDigestAnnotation: d.String()}})
+	writeFile(t, filepath.Join(cfg.TaskDir, "k8s.io", id, "config.json"), string(spec))
+}
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+func TestGC(t *testing.T) {
+	now := time.Now()
+	for name, tc := range map[string]struct {
+		edit    func(t *testing.T, cfg *config, d digest.Digest, id string)
+		removed bool
+	}{
+		"unused": {func(*testing.T, *config, digest.Digest, string) {}, true},
+		"used within the grace period, over max_total_bytes": {func(t *testing.T, c *config, d digest.Digest, _ string) {
+			recent := now.Add(-30 * time.Minute)
+			_ = os.Chtimes(filepath.Join(c.StateDir, "oci", d.Encoded()), recent, recent)
+			c.MaxTotalBytes = 1
+		}, false},
+		"in config.d": {func(t *testing.T, c *config, _ digest.Digest, id string) {
+			writeFile(t, filepath.Join(c.ConfigD, c.DropIn),
+				fmt.Sprintf("[hypervisor.qemu]\nkernel = %q\n", filepath.Join(c.InstallRoot, id, "vmlinuz")))
+		}, false},
+		"named by a task": {func(t *testing.T, c *config, d digest.Digest, _ string) {
+			writeTask(t, c, "sandbox", d)
+		}, false},
+		"a task naming another guest": {func(t *testing.T, c *config, _ digest.Digest, _ string) {
+			writeTask(t, c, "sandbox", digest.FromString("other"))
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := releaseConfig(t)
+			store, d, id := installFake(t, cfg, "kernel", now.Add(-200*time.Hour))
+			leftover := filepath.Join(cfg.InstallRoot, ".fetch-"+d.Encoded())
+			writeFile(t, filepath.Join(leftover, "vmlinuz"), "partial")
+			tc.edit(t, cfg, d, id)
+			if err := gc(cfg, now); err != nil {
+				t.Fatal(err)
+			}
+			index := filepath.Join(cfg.StateDir, "oci", d.Encoded())
+			dir := filepath.Join(cfg.InstallRoot, id)
+			if exists(leftover) {
+				t.Fatal("left the interrupted fetch")
+			}
+			if !tc.removed {
+				if !exists(dir) || !exists(index) {
+					t.Fatal("removed the guest")
+				}
+				return
+			}
+			if exists(dir) || exists(index) || exists(index+".lock") || exists(filepath.Join(cfg.InstallRoot, ".gc-"+id)) {
+				t.Fatal("did not remove the guest")
+			}
+			if _, _, err := install(context.Background(), cfg, store, verifyFake, d); err != nil || !exists(dir) {
+				t.Fatalf("install after gc: %v", err)
+			}
+		})
+	}
+}
+
+func TestGCRemovesTheLeastRecentlyUsedOverTheLimit(t *testing.T) {
+	cfg := releaseConfig(t)
+	now := time.Now()
+	var ids []string
+	for i, age := range []time.Duration{4, 3, 2} {
+		_, _, id := installFake(t, cfg, fmt.Sprint("kernel ", i), now.Add(-age*time.Hour))
+		ids = append(ids, id)
+	}
+	size, err := treeBytes(filepath.Join(cfg.InstallRoot, ids[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.MaxTotalBytes = 2 * size
+	if err := gc(cfg, now); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range ids {
+		if exists(filepath.Join(cfg.InstallRoot, id)) != (i > 0) {
+			t.Fatalf("guest %d: installed = %v", i, i == 0)
+		}
+	}
+}
+
+func TestGCWaitsForFetches(t *testing.T) {
+	cfg := releaseConfig(t)
+	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lock(filepath.Join(cfg.StateDir, gcLock), syscall.LOCK_SH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error)
+	go func() { done <- gc(cfg, time.Now()) }()
+	select {
+	case <-done:
+		t.Fatal("gc ran during a fetch")
+	case <-time.After(200 * time.Millisecond):
+	}
+	unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -347,6 +496,9 @@ func TestLoadConfig(t *testing.T) {
 		"unclean root":        {func(m map[string]any) { m["install_root"] = "/opt/kata/../guests" }, false},
 		"drop-in with a path": {func(m map[string]any) { m["drop_in"] = "../60-cohere-guest.toml" }, false},
 		"no tag prefix":       {func(m map[string]any) { m["tag_prefix"] = "" }, false},
+		"relative task_dir":   {func(m map[string]any) { m["task_dir"] = "tasks" }, false},
+		"no keep_unused":      {func(m map[string]any) { delete(m, "keep_unused_hours") }, false},
+		"no total limit":      {func(m map[string]any) { m["max_total_bytes"] = 0 }, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			raw, _ := json.Marshal(valid)
