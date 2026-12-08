@@ -1038,12 +1038,14 @@ dependencies = [
  "resource",
  "rstest",
  "runtime-spec",
+ "serde",
  "slog",
  "slog-scope",
  "strum 0.24.1",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "toml 1.1.2+spec-1.1.0",
  "tracing",
 ]
 

@@ -272,6 +272,10 @@ pub const KATA_ANNO_CFG_HYPERVISOR_VIRTIO_FS_EXTRA_ARGS: &str =
 /// The initdata annotation passed in when CVM launchs
 pub const KATA_ANNO_CFG_HYPERVISOR_INIT_DATA: &str =
     "io.katacontainers.config.hypervisor.cc_init_data";
+/// A sandbox annotation naming the guest release, by OCI manifest digest, the
+/// sandbox boots. Requires `guest_fetcher` in the hypervisor config.
+pub const KATA_ANNO_CFG_HYPERVISOR_GUEST_DIGEST: &str =
+    "io.katacontainers.config.hypervisor.guest_digest";
 
 /// GPU specific annotations for remote hypervisor to help with instance selection
 /// It's for minimum number of GPUs required for the VM.
@@ -932,6 +936,9 @@ impl Annotation {
                         hv.security_info.initdata =
                             add_hypervisor_initdata_overrides(value).unwrap();
                     }
+                    // Installing the guest runs guest_fetcher, which is the
+                    // runtime's job, not this crate's.
+                    KATA_ANNO_CFG_HYPERVISOR_GUEST_DIGEST => {}
                     KATA_ANNO_CFG_HYPERVISOR_DEFAULT_GPUS => match self.get_value::<u32>(key) {
                         Ok(r) => {
                             hv.remote_info.default_gpus = r.unwrap_or_default();
