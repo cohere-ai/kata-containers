@@ -1,7 +1,7 @@
 # Builds the host release: the Kata bundle (shim, QEMU, OVMF and runtime
 # config) that cohere-ai/oci-hpc-images installs into the B200 confidential
 # computing OS image. It ships no guest; cohere-kata-guest-release.yaml does.
-#   - builds the shim
+#   - builds the shim, and kata-guest-fetch, which installs the guests pods name
 #   - builds QEMU and OVMF from the commits versions.yaml pins
 #   - assembles them over upstream kata-static with our runtime config
 #   - publishes it with build provenance: kata-host-v* tags to
@@ -43,8 +43,8 @@ env:
   RELEASE: "no"
 
 jobs:
-  # The host-side runtime-rs shim. musl links it statically, so it runs on the
-  # host regardless of the host's glibc.
+  # The host-side runtime-rs shim and kata-guest-fetch. musl and CGO_ENABLED=0
+  # link them statically, so they run on the host regardless of its glibc.
   build-shim:
     name: build-shim (x86_64, musl)
     runs-on: ubuntu-24.04
@@ -74,13 +74,32 @@ jobs:
         working-directory: src/runtime-rs
         run: make runtime BUILD_TYPE=release ARCH=x86_64 LIBC=musl
 
+      - name: Get the Go version
+        run: echo "GO_VERSION=$(yq -e '.languages.golang.version' versions.yaml)" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      # The shim runs it to install the guest a pod names (guest_fetcher).
+      - name: Test and build kata-guest-fetch
+        working-directory: tools/packaging/cohere/guest-fetch
+        run: |
+          go vet ./...
+          go test ./...
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags=-buildid= -o kata-guest-fetch .
+        env:
+          GOTOOLCHAIN: local
+
       - name: Collect the shim
         run: |
           mkdir -p dist
           cp target/x86_64-unknown-linux-musl/release/containerd-shim-kata-v2 dist/
+          cp tools/packaging/cohere/guest-fetch/kata-guest-fetch dist/
           cd dist
-          sha256sum containerd-shim-kata-v2 | tee containerd-shim-kata-v2.sha256
-          echo "\`$(cat containerd-shim-kata-v2.sha256)\`" >> "$GITHUB_STEP_SUMMARY"
+          sha256sum containerd-shim-kata-v2 kata-guest-fetch | tee containerd-shim-kata-v2.sha256
+          sed "s/.*/\`&\`/" containerd-shim-kata-v2.sha256 >> "$GITHUB_STEP_SUMMARY"
 
       - name: Store the shim
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

@@ -3,6 +3,7 @@
 #   - kata_static: upstream Kata, the base of the host release
 #   - coco_extension: the attestation agent disk from guest-components
 #   - guest: where the guest is installed, and its settings
+#   - guest_fetch: which guests a pod may name
 #   - runtime: host settings written to config.d/50-cohere.toml
 #
 # Not here: QEMU, OVMF, the guest kernel and the images are built from
@@ -49,6 +50,23 @@ guest:
   # on 127.0.0.1:8006 and refusing to start without initdata. A drop-in
   # replaces the whole string.
   kernel_params: "cgroup_no_v1=all pci=realloc pci=nocrs pci=assign-busses nvrc.smi.srs=1 agent.guest_components_rest_api=all agent.require_initdata=true"
+
+# Which guests a pod may name in io.katacontainers.config.hypervisor.guest_digest.
+# kata-guest-fetch installs one only if its provenance shows this repository's
+# guest release workflow built it, on a GitHub-hosted runner, for a tag_prefix*
+# tag, and its guest.json is for this host_release. Whether a guest may receive
+# secrets is decided by attestation, not here.
+guest_fetch:
+  repository: "ghcr.io/cohere-ai/kata-containers/kata-guest"
+  source_repository: "cohere-ai/kata-containers"
+  signer_workflow: "cohere-ai/kata-containers/.github/workflows/cohere-kata-guest-release.yaml"
+  tag_prefix: "kata-guest-v"
+  # Which guest each digest installed, the locks, and the Sigstore trust root.
+  state_dir: "/var/lib/kata-guest-fetch"
+  # A guest's first pull took about 20 s; kubelet gives RunPodSandbox 4
+  # minutes by default.
+  timeout_seconds: 300
+  max_bytes: 4294967296
 
 # Host settings written to config.d/50-cohere.toml.
 runtime:
