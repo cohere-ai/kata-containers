@@ -8,9 +8,9 @@
 # and publishes it with build provenance: kata-guest-v* tags to
 # ghcr.io/cohere-ai/kata-containers/kata-guest, manual runs to kata-guest-dev.
 #
-#   host-release -> build-asset -> build-guest-image -> assemble -> publish
+#   host-release -> build-asset -> build-guest-image -> assemble -> publish -> release
 #
-# Pushes to cohere-* stop after assembling.
+# Pushes to cohere-* stop after assembling; only tags create a GitHub Release.
 name: Kata guest release (Cohere)
 
 on:
@@ -269,6 +269,9 @@ jobs:
       packages: write # push the guest to ghcr.io
       id-token: write # sign the provenance
       attestations: write # store the provenance
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -321,3 +324,54 @@ jobs:
           subject-name: ${{ steps.push.outputs.image }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+
+  # A GitHub Release per guest tag lists the digest pods name, so it can be
+  # found on GitHub. The signed provenance, not this page, is what hosts check.
+  release:
+    name: release
+    if: startsWith(github.ref, 'refs/tags/kata-guest-v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: publish
+    permissions:
+      contents: write # create the release
+    steps:
+      - name: Get the guest
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: kata-guest
+          path: guest
+
+      - name: Create the release
+        run: |
+          {
+            echo "Pods boot this guest with the annotation:"
+            echo
+            echo '```'
+            echo "io.katacontainers.config.hypervisor.guest_digest: ${DIGEST}"
+            echo '```'
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Image | \`${IMAGE}@${DIGEST}\` |"
+            echo "| guest_id | \`$(jq -r .guest_id guest/guest.json)\` |"
+            echo "| Host release | \`$(jq -r .host_release guest/guest.json)\` |"
+            echo "| Kata | \`$(jq -r .kata_version guest/guest.json)\` |"
+            echo "| NVIDIA driver | \`$(jq -r .nvidia_driver_version guest/guest.json)\` |"
+            echo "| Commit | ${GITHUB_SHA} |"
+            echo "| Build | ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} |"
+            echo
+            echo "Check the signature and where it was built:"
+            echo
+            echo '```sh'
+            echo "gh attestation verify oci://${IMAGE}@${DIGEST} \\"
+            echo "  --repo ${GITHUB_REPOSITORY} \\"
+            echo "  --signer-workflow ${GITHUB_REPOSITORY}/.github/workflows/cohere-kata-guest-release.yaml"
+            echo '```'
+          } > notes.md
+          gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --verify-tag \
+            --title "${GITHUB_REF_NAME}" --notes-file notes.md guest/guest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ needs.publish.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
