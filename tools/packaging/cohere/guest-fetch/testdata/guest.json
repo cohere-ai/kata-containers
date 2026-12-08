@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "host_release": "kata-host-v4.4.0-cohere.2",
+  "kata_version": "4.4.0",
+  "commit": "96171a41e204884d1cca8f73f19e0486338235c2",
+  "nvidia_driver_version": "620.70.06",
+  "runtime": "kata-qemu-nvidia-gpu-tdx-runtime-rs",
+  "guest_id": "2c76f1b732e9e43db9be8262d949f20875b9583658223b709cc49cae7f0c5722",
+  "install_dir": "/opt/kata/share/kata-containers/guests/2c76f1b732e9e43db9be8262d949f20875b9583658223b709cc49cae7f0c5722",
+  "config_d": "/opt/kata/share/defaults/kata-containers/runtimes/kata-qemu-nvidia-gpu-tdx-runtime-rs/config.d",
+  "drop_in": "60-cohere-guest.toml",
+  "files_sha256": {
+    "vmlinuz-nvidia-gpu.container": "d3ac9c93d3d98c74accebab51daba8b6fd907360f650be0bb7c794c0c88f603d",
+    "kata-containers-nvidia.img": "d8428a78e31c459d85f7663ad340728cd7fb7a76f6fbf5de2fe68870b24a5d30",
+    "kata-containers-nvidia-gpu-extension.img": "2b8edb61ff54415101144e80f65a5b03e2a47ec41e869f0b3d632131900d7027",
+    "kata-containers-coco-extension.img": "30ef79f387e9d63379f8d52f89a9b0785c30e9d7187f4fbceda49fa30fbebb57",
+    "60-cohere-guest.toml": "a8aa7c7e2d352376ce9b9aa304814850531207fc152f97d34afda7d5cb90b5bf"
+  },
+  "inputs": {
+    "coco_extension": "ghcr.io/cohere-ai/guest-components/coco-extension-disk@sha256:e6d2ba08052f83eb4e1f0da544e7cf58872285170c41097a5b6941f1c66d2bad",
+    "guest_tarballs_sha256": {
+      "kernel-nvidia-gpu": "a6b43750a33db55d30c970535720cdee29adb48a00860a154eca5591f3094b2a",
+      "rootfs-image-nvidia": "c3ec4466138aedec758d3456db4f7063521fdbb5c230ac6296a59e947f529434",
+      "rootfs-image-nvidia-gpu-extension": "7a995155611aedcfa736255b03275083adc45eb08895848db4c58c81adfce1db"
+    }
+  }
+}
