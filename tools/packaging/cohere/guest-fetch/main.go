@@ -69,41 +69,49 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: kata-guest-fetch --config <file> sha256:<hex>")
 		os.Exit(2)
 	}
-	path, err := run(*configPath, flag.Arg(0))
+	path, rec, err := run(*configPath, flag.Arg(0))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "kata-guest-fetch: %s: %v\n", flag.Arg(0), err)
 		os.Exit(1)
 	}
+	// The shim logs this, so a node's logs say where each sandbox's guest
+	// was built.
+	fmt.Fprintf(os.Stderr, "kata-guest-fetch: %s: %s\n", flag.Arg(0), rec)
 	fmt.Println(path)
 }
 
-func run(configPath, ref string) (string, error) {
+func (r record) String() string {
+	p := r.Provenance
+	return fmt.Sprintf("guest %s, built from tag %s at commit %s by %s", r.GuestID, p.Tag, p.Commit, p.Run)
+}
+
+func run(configPath, ref string) (string, record, error) {
 	cfg, err := loadConfig(configPath)
 	if err != nil {
-		return "", err
+		return "", record{}, err
 	}
 	d, err := digest.Parse(ref)
 	if err != nil || d.Algorithm() != digest.SHA256 {
-		return "", errors.New("not a sha256 digest")
+		return "", record{}, errors.New("not a sha256 digest")
 	}
 	repo, err := remote.NewRepository(cfg.Repository)
 	if err != nil {
-		return "", err
+		return "", record{}, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.TimeoutSeconds)*time.Second)
 	defer cancel()
 
 	// The trust root is fetched only for a guest that is not installed yet.
-	verify := func(bundleJSON []byte, d digest.Digest) error {
+	verify := func(bundleJSON []byte, d digest.Digest) (provenance, error) {
 		opts := tuf.DefaultOptions()
 		opts.CachePath = filepath.Join(cfg.StateDir, "tuf")
 		trusted, err := root.FetchTrustedRootWithOptions(opts)
 		if err != nil {
-			return fmt.Errorf("fetch the Sigstore trust root: %w", err)
+			return provenance{}, fmt.Errorf("fetch the Sigstore trust root: %w", err)
 		}
 		v, err := newSignatureVerifier(cfg, trusted)
 		if err != nil {
-			return err
+			return provenance{}, err
 		}
 		return v.verify(bundleJSON, d)
 	}

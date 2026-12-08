@@ -37,7 +37,21 @@ const (
 )
 
 // verifyFunc checks a Sigstore bundle's signature over a manifest digest.
-type verifyFunc func(bundleJSON []byte, d digest.Digest) error
+type verifyFunc func(bundleJSON []byte, d digest.Digest) (provenance, error)
+
+// provenance is where a guest's verified provenance says it was built.
+type provenance struct {
+	Tag    string `json:"tag"`
+	Commit string `json:"commit"`
+	Run    string `json:"run"`
+}
+
+// record is what the state directory keeps for each installed digest, so a
+// later run can report the guest without verifying it again.
+type record struct {
+	GuestID    string     `json:"guest_id"`
+	Provenance provenance `json:"provenance"`
+}
 
 // guestRelease is the part of guest.json the host checks.
 type guestRelease struct {
@@ -51,90 +65,96 @@ type guestRelease struct {
 }
 
 // install installs guest d unless a previous run did, and returns the path
-// of its drop-in.
-func install(ctx context.Context, cfg *config, src oras.ReadOnlyGraphTarget, verify verifyFunc, d digest.Digest) (string, error) {
+// of its drop-in and its record.
+func install(ctx context.Context, cfg *config, src oras.ReadOnlyGraphTarget, verify verifyFunc, d digest.Digest) (string, record, error) {
 	indexDir := filepath.Join(cfg.StateDir, "oci")
 	index := filepath.Join(indexDir, d.Encoded())
-	if path, ok := installed(cfg, index); ok {
-		return path, nil
+	if path, rec, ok := installed(cfg, index); ok {
+		return path, rec, nil
 	}
 	if err := os.MkdirAll(indexDir, 0o700); err != nil {
-		return "", err
+		return "", record{}, err
 	}
 	unlock, err := lock(index + ".lock")
 	if err != nil {
-		return "", err
+		return "", record{}, err
 	}
 	defer unlock()
 	// Sandboxes started together wait for the first one's download.
-	if path, ok := installed(cfg, index); ok {
-		return path, nil
+	if path, rec, ok := installed(cfg, index); ok {
+		return path, rec, nil
 	}
 
 	desc, manifest, err := fetchManifest(ctx, src, d)
 	if err != nil {
-		return "", err
+		return "", record{}, err
 	}
-	if err := verifySignature(ctx, src, desc, verify); err != nil {
-		return "", err
+	prov, err := verifySignature(ctx, src, desc, verify)
+	if err != nil {
+		return "", record{}, err
 	}
 
 	if err := os.MkdirAll(cfg.InstallRoot, 0o755); err != nil {
-		return "", err
+		return "", record{}, err
 	}
 	tmp := filepath.Join(cfg.InstallRoot, ".fetch-"+d.Encoded())
 	if err := os.RemoveAll(tmp); err != nil {
-		return "", err
+		return "", record{}, err
 	}
 	if err := os.Mkdir(tmp, 0o755); err != nil {
-		return "", err
+		return "", record{}, err
 	}
 	defer os.RemoveAll(tmp)
 	layers, err := pullLayers(ctx, src, manifest, tmp, cfg.MaxBytes)
 	if err != nil {
-		return "", err
+		return "", record{}, err
 	}
 	guest, err := checkGuest(cfg, tmp, layers)
 	if err != nil {
-		return "", err
+		return "", record{}, err
 	}
 	if err := os.Remove(filepath.Join(tmp, guestJSON)); err != nil {
-		return "", err
+		return "", record{}, err
 	}
 
 	dir := filepath.Join(cfg.InstallRoot, guest.GuestID)
 	if _, err := os.Lstat(dir); err == nil {
 		// The host image, or another digest of the same files, installed it.
 		if err := checkFiles(dir, guest.FilesSHA256); err != nil {
-			return "", fmt.Errorf("%s holds other files than guest %s: %w", dir, guest.GuestID, err)
+			return "", record{}, fmt.Errorf("%s holds other files than guest %s: %w", dir, guest.GuestID, err)
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return "", err
+		return "", record{}, err
 	} else if err := os.Rename(tmp, dir); err != nil {
-		return "", err
+		return "", record{}, err
 	}
-	if err := writeFileAtomic(index, []byte(guest.GuestID+"\n"), 0o600); err != nil {
-		return "", err
+	rec := record{GuestID: guest.GuestID, Provenance: prov}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return "", record{}, err
 	}
-	return filepath.Join(dir, cfg.DropIn), nil
+	if err := writeFileAtomic(index, append(raw, '\n'), 0o600); err != nil {
+		return "", record{}, err
+	}
+	return filepath.Join(dir, cfg.DropIn), rec, nil
 }
 
-// installed returns the drop-in of the guest a previous run installed for
-// index's digest.
-func installed(cfg *config, index string) (string, bool) {
+// installed returns the drop-in and record of the guest a previous run
+// installed for index's digest.
+func installed(cfg *config, index string) (string, record, bool) {
 	raw, err := os.ReadFile(index)
 	if err != nil {
-		return "", false
+		return "", record{}, false
 	}
-	id := strings.TrimSpace(string(raw))
-	if !isHex64(id) {
-		return "", false
+	var rec record
+	if err := json.Unmarshal(raw, &rec); err != nil || !isHex64(rec.GuestID) {
+		return "", record{}, false
 	}
-	path := filepath.Join(cfg.InstallRoot, id, cfg.DropIn)
+	path := filepath.Join(cfg.InstallRoot, rec.GuestID, cfg.DropIn)
 	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
-		return "", false
+		return "", record{}, false
 	}
-	return path, true
+	return path, rec, true
 }
 
 func fetchManifest(ctx context.Context, src oras.ReadOnlyGraphTarget, d digest.Digest) (ocispec.Descriptor, ocispec.Manifest, error) {
@@ -160,47 +180,47 @@ func fetchManifest(ctx context.Context, src oras.ReadOnlyGraphTarget, d digest.D
 }
 
 // verifySignature accepts the manifest if any of its Sigstore bundles
-// verifies.
-func verifySignature(ctx context.Context, src oras.ReadOnlyGraphTarget, desc ocispec.Descriptor, verify verifyFunc) error {
+// verifies, and returns that bundle's provenance.
+func verifySignature(ctx context.Context, src oras.ReadOnlyGraphTarget, desc ocispec.Descriptor, verify verifyFunc) (provenance, error) {
 	referrers, err := registry.Referrers(ctx, src, desc, "")
 	if err != nil {
-		return fmt.Errorf("list the provenance: %w", err)
+		return provenance{}, fmt.Errorf("list the provenance: %w", err)
 	}
 	var errs []error
 	for _, r := range referrers {
 		if !strings.HasPrefix(r.ArtifactType, bundleTypePrefix) {
 			continue
 		}
-		err := func() error {
+		prov, err := func() (provenance, error) {
 			if r.Size > maxMetadataBytes {
-				return errors.New("bundle manifest too large")
+				return provenance{}, errors.New("bundle manifest too large")
 			}
 			raw, err := content.FetchAll(ctx, src, r)
 			if err != nil {
-				return err
+				return provenance{}, err
 			}
 			var m ocispec.Manifest
 			if err := json.Unmarshal(raw, &m); err != nil {
-				return err
+				return provenance{}, err
 			}
 			if len(m.Layers) != 1 || !strings.HasPrefix(m.Layers[0].MediaType, bundleTypePrefix) || m.Layers[0].Size > maxMetadataBytes {
-				return errors.New("not one Sigstore bundle")
+				return provenance{}, errors.New("not one Sigstore bundle")
 			}
 			bundleJSON, err := content.FetchAll(ctx, src, m.Layers[0])
 			if err != nil {
-				return err
+				return provenance{}, err
 			}
 			return verify(bundleJSON, desc.Digest)
 		}()
 		if err == nil {
-			return nil
+			return prov, nil
 		}
 		errs = append(errs, fmt.Errorf("%s: %w", r.Digest, err))
 	}
 	if len(errs) == 0 {
-		return errors.New("no provenance")
+		return provenance{}, errors.New("no provenance")
 	}
-	return fmt.Errorf("no provenance verifies: %w", errors.Join(errs...))
+	return provenance{}, fmt.Errorf("no provenance verifies: %w", errors.Join(errs...))
 }
 
 // pullLayers writes each layer to dir under its title and returns the

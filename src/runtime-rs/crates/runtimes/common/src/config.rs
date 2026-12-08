@@ -169,11 +169,11 @@ fn select_guest(an: &HashMap<String, String>, config: &mut TomlConfig) -> Result
         ));
     }
 
-    let drop_in = fetch_guest(&hv.guest_fetcher, digest)?;
+    let (drop_in, report) = fetch_guest(&hv.guest_fetcher, digest)?;
     let guest = load_guest_drop_in(&drop_in, &hypervisor_name)
         .with_context(|| format!("guest {} drop-in {:?}", digest, drop_in))?;
     let logger = slog::Logger::clone(&slog_scope::logger());
-    info!(logger, "guest {} from {:?}", digest, drop_in);
+    info!(logger, "guest {} from {:?}: {}", digest, drop_in, report);
 
     hv.boot_info.kernel = guest.kernel;
     hv.boot_info.image = guest.image;
@@ -189,9 +189,9 @@ fn is_sha256_digest(digest: &str) -> bool {
     })
 }
 
-/// Runs guest_fetcher, which installs the guest if it is missing and prints
-/// the path of its drop-in.
-fn fetch_guest(fetcher: &[String], digest: &str) -> Result<PathBuf> {
+/// Runs guest_fetcher, which installs the guest if it is missing, prints the
+/// path of its drop-in, and reports on stderr where the guest was built.
+fn fetch_guest(fetcher: &[String], digest: &str) -> Result<(PathBuf, String)> {
     let output = Command::new(&fetcher[0])
         .args(&fetcher[1..])
         .arg(digest)
@@ -208,7 +208,10 @@ fn fetch_guest(fetcher: &[String], digest: &str) -> Result<PathBuf> {
         ));
     }
     let stdout = String::from_utf8(output.stdout).context("guest_fetcher output")?;
-    Ok(PathBuf::from(stdout.trim_end_matches('\n')))
+    Ok((
+        PathBuf::from(stdout.trim_end_matches('\n')),
+        String::from_utf8_lossy(&output.stderr).trim().to_string(),
+    ))
 }
 
 /// Reads a guest's drop-in, accepting only files in the drop-in's own
@@ -316,12 +319,19 @@ verity_params = "root_hash=11"
         (dir, drop_in)
     }
 
-    /// A config whose guest_fetcher prints `drop_in`.
+    const FETCH_REPORT: &str = "guest 00, built from tag kata-guest-v0.0.0-test";
+
+    /// A config whose guest_fetcher prints `drop_in`, and FETCH_REPORT on
+    /// stderr.
     fn config_with_fetcher(dir: &Path, drop_in: &Path, enabled: bool) -> TomlConfig {
         let fetcher = dir.join("fetch");
         std::fs::write(
             &fetcher,
-            format!("#!/bin/sh\necho '{}'\n", drop_in.display()),
+            format!(
+                "#!/bin/sh\necho '{}' >&2\necho '{}'\n",
+                FETCH_REPORT,
+                drop_in.display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&fetcher, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -392,6 +402,15 @@ verity_params = "root_hash=11"
             config.hypervisor["qemu"].boot_info.kernel,
             "/default/vmlinuz"
         );
+    }
+
+    #[test]
+    fn test_fetch_guest_returns_where_the_guest_was_built() {
+        let (dir, drop_in) = guest_dir("");
+        let config = config_with_fetcher(dir.path(), &drop_in, true);
+        let (path, report) = fetch_guest(&config.hypervisor["qemu"].guest_fetcher, DIGEST).unwrap();
+        assert_eq!(path, drop_in);
+        assert_eq!(report, FETCH_REPORT);
     }
 
     #[test]
