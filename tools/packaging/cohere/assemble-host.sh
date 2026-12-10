@@ -10,6 +10,7 @@
 #   - installs our shim, and kata-guest-fetch with its config from release.yaml
 #     and the systemd timer that removes unused guests
 #   - generates config.d/50-cohere.toml from the host settings in release.yaml
+#   - records QEMU's source and build files in share/cohere/qemu-build.json
 #
 # Usage: assemble-host.sh <inputs dir> <output dir>
 #
@@ -42,6 +43,15 @@ guest_fetch_config="/opt/kata/share/defaults/kata-containers/runtimes/${runtime}
 guest_units="/opt/kata/share/kata-guest-fetch/systemd"
 qemu_tarball="${inputs}/kata-static-qemu-tdx-experimental.tar.zst"
 ovmf_tarball="${inputs}/kata-static-ovmf-tdx.tar.zst"
+qemu_build_record="/opt/kata/share/cohere/qemu-build.json"
+# The files upstream keys its cached QEMU builds on (calc_qemu_files_sha256sum
+# in tools/packaging/scripts/lib.sh), hashed from git's sorted listing.
+qemu_build_files_sha256="$(git -C "${repo_root}" ls-tree -r HEAD -- \
+	tools/packaging/qemu \
+	tools/packaging/static-build/qemu.blacklist \
+	tools/packaging/static-build/scripts \
+	tools/packaging/static-build/qemu \
+	tools/packaging/scripts/configure-hypervisor.sh | sha256sum | cut -d' ' -f1)"
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
@@ -167,6 +177,18 @@ for file in bin/qemu-system-x86_64-tdx-experimental share/ovmf/OVMF.inteltdx.fd;
 	[[ -f "${root}/opt/kata/${file}" ]] || die "/opt/kata/${file} is missing"
 done
 
+# QEMU builds are not reproducible, so cvm-measure identifies a build by its
+# source and build files rather than by the binary's hash.
+mkdir -p "$(dirname "${root}${qemu_build_record}")"
+jq -n \
+	--arg url "$(dep .assets.hypervisor.qemu-tdx-experimental.url)" \
+	--arg ref "$(dep .assets.hypervisor.qemu-tdx-experimental.tag)" \
+	--arg commit "$(dep .assets.hypervisor.qemu-tdx-experimental.commit)" \
+	--arg build_files_sha256 "${qemu_build_files_sha256}" \
+	'{url: $url, ref: $ref, commit: $commit, build_files_sha256: $build_files_sha256}' \
+	> "${root}${qemu_build_record}"
+chmod 0644 "${root}${qemu_build_record}"
+
 tar --sort=name --format=posix \
 	--pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime \
 	--mtime="@$(git -C "${repo_root}" log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner \
@@ -190,6 +212,7 @@ jq -n \
 	--arg qemu_ref "$(dep .assets.hypervisor.qemu-tdx-experimental.tag)" \
 	--arg qemu_commit "$(dep .assets.hypervisor.qemu-tdx-experimental.commit)" \
 	--arg qemu_sha256 "$(sha256 "${qemu_tarball}")" \
+	--arg qemu_build_files_sha256 "${qemu_build_files_sha256}" \
 	--arg ovmf_url "$(dep .externals.ovmf.url)" \
 	--arg ovmf_ref "$(dep .externals.ovmf.tdx.version)" \
 	--arg ovmf_commit "$(dep .externals.ovmf.tdx.commit)" \
@@ -209,7 +232,7 @@ jq -n \
 			kata_static: {url: $kata_static_url, sha256: $kata_static_sha256},
 			shim_sha256: $shim,
 			guest_fetch_sha256: $guest_fetch,
-			qemu: {url: $qemu_url, ref: $qemu_ref, commit: $qemu_commit, tarball_sha256: $qemu_sha256},
+			qemu: {url: $qemu_url, ref: $qemu_ref, commit: $qemu_commit, build_files_sha256: $qemu_build_files_sha256, tarball_sha256: $qemu_sha256},
 			ovmf: {url: $ovmf_url, ref: $ovmf_ref, commit: $ovmf_commit, tarball_sha256: $ovmf_sha256}
 		},
 		config_d_50_cohere_sha256: $config_sha256,
