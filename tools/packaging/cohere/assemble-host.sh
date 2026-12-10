@@ -10,7 +10,7 @@
 #   - installs our shim, and kata-guest-fetch with its config from release.yaml
 #     and the systemd timer that removes unused guests
 #   - generates config.d/50-cohere.toml from the host settings in release.yaml
-#   - records QEMU's source and build files in share/cohere/qemu-build.json
+#   - records QEMU's binary, source and build files in share/cohere/qemu-build.json
 #
 # Usage: assemble-host.sh <inputs dir> <output dir>
 #
@@ -181,11 +181,12 @@ done
 # source and build files rather than by the binary's hash.
 mkdir -p "$(dirname "${root}${qemu_build_record}")"
 jq -n \
+	--arg binary "/opt/kata/bin/qemu-system-x86_64-tdx-experimental" \
 	--arg url "$(dep .assets.hypervisor.qemu-tdx-experimental.url)" \
 	--arg ref "$(dep .assets.hypervisor.qemu-tdx-experimental.tag)" \
 	--arg commit "$(dep .assets.hypervisor.qemu-tdx-experimental.commit)" \
 	--arg build_files_sha256 "${qemu_build_files_sha256}" \
-	'{url: $url, ref: $ref, commit: $commit, build_files_sha256: $build_files_sha256}' \
+	'{binary: $binary, url: $url, ref: $ref, commit: $commit, build_files_sha256: $build_files_sha256}' \
 	> "${root}${qemu_build_record}"
 chmod 0644 "${root}${qemu_build_record}"
 
