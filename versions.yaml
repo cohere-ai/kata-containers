@@ -241,12 +241,14 @@ externals:
     desc: "NVIDIA compute stack"
     driver:
       desc: "NVIDIA kernel driver"
-      version: "620.70.06"
+      # R595, not R620: Intel Trust Authority cannot parse R620's GPU evidence
+      # (SPDM opaque data v2, NVIDIA claims 4.0).
+      version: "595.112.13"
       # yamllint disable-line rule:line-length
       url: "https://github.com/NVIDIA/open-gpu-kernel-modules/archive/refs/tags/"
       # Of <url><version>.tar.gz; GitHub publishes none, so it is computed when
       # the version is bumped. Bump both together.
-      sha256: "bc9fa156dcdc5e0ed19c3c9ea70cfe2b8c9a0fdc415426af1ba5c3a1f9a7238d"
+      sha256: "fa1adc3bd2ffec9d543de4d32123e59bd4a57b3d9363cefa0f382dbc33e5d8e6"
       # Optional dedicated driver userspace repository - drivers released
       # separately from the toolkit ship pinning/libnvidia-*/fabricmanager/
       # nvlsm/imex in their own repo, not the CUDA one. Empty: the packages
