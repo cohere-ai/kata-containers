@@ -81,6 +81,9 @@ runtime:
   # Kata's default, 50 s, is too short when several multi-GPU guests start on
   # one host.
   qmp_connect_timeout_ms: 180000
+  # Kata's default, 1, limits a pod to one vCPU's worth of network traffic,
+  # which makes model downloads slow.
+  network_queues: 8
   # The host's QGS listens on vsock CID 2, this port.
   qgs_port: 4050
   # Written by the cluster; a pod fails to start if it is missing.

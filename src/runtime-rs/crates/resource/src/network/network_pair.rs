@@ -8,6 +8,7 @@ use std::{convert::TryFrom, sync::Arc};
 
 use anyhow::{anyhow, Context, Result};
 use futures::stream::TryStreamExt;
+use netlink_packet_route::link::LinkAttribute;
 use rtnetlink::LinkUnspec;
 
 use super::{
@@ -16,6 +17,11 @@ use super::{
 };
 
 const TAP_SUFFIX: &str = "_kata";
+
+/// Packets the host holds per TAP queue while the guest is busy. The kernel's
+/// default of 1000 overflows during fast downloads, and every drop makes TCP
+/// slow down.
+const TAP_TX_QUEUE_LEN: u32 = 20000;
 
 #[derive(Default, Debug, Clone)]
 pub struct NetworkInterface {
@@ -102,11 +108,12 @@ impl NetworkPair {
                 .set(
                     LinkUnspec::new_with_index(tap_link.attrs().index)
                         .mtu(virt_link.attrs().mtu)
+                        .append_extra_attribute(LinkAttribute::TxQueueLen(TAP_TX_QUEUE_LEN))
                         .build(),
                 )
                 .execute()
                 .await
-                .context("set link mtu")?;
+                .context("set link mtu and transmit queue length")?;
 
             handle
                 .link()
@@ -377,7 +384,8 @@ mod tests {
                 assert!(get_link_by_name(&handle, virt_iface_name.as_str())
                     .await
                     .is_ok());
-                assert!(get_link_by_name(&handle, tap_name.as_str()).await.is_ok());
+                let tap = get_link_by_name(&handle, tap_name.as_str()).await.unwrap();
+                assert_eq!(tap.attrs().txq_len, TAP_TX_QUEUE_LEN);
 
                 //delete the link created in test
                 assert!(delete_link(&handle, virt_iface_name.as_str()).await.is_ok());
