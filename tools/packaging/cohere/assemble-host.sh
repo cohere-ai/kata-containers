@@ -141,6 +141,7 @@ kernel = "${guest_root}/vmlinuz-nvidia-gpu.container"
 image = "${guest_root}/kata-containers-nvidia.img"
 tdx_quote_generation_service_socket_port = $(pin .runtime.qgs_port)
 qmp_connect_timeout_ms = $(pin .runtime.qmp_connect_timeout_ms)
+network_queues = $(pin .runtime.network_queues)
 enable_annotations = ["^cc_init_data$", "^guest_digest$"]
 guest_fetcher = ["${guest_fetch}", "--config", "${guest_fetch_config}"]
 initdata = '''
