@@ -1,0 +1,117 @@
+mm/page_alloc: accept memory when a high-order allocation finds no block
+
+Lazy acceptance adds memory only while a zone's free pages are below its
+promo watermark. Free but fragmented memory satisfies that watermark, so a
+high-order allocation can fail while most of the guest is still unaccepted.
+
+In TDX guests this fails the NVIDIA driver's 2 MiB allocations. CUDA then
+reports out of memory during model startup with about 10 GiB free and
+600 GiB unaccepted.
+
+When the watermark check or rmqueue() fails, accept enough memory for the
+requested order, then retry.
+
+Do this only for unmovable and reclaimable allocations. The page cache tries
+large folios first and falls back to small ones, so a failed attempt is
+harmless and wakes kswapd, which frees clean page cache that is already
+accepted. Accepting memory there instead keeps kswapd asleep, so a large file
+write takes new memory for all of its data and accepts it while holding the
+inode lock. The NVIDIA driver's main allocation path uses GFP_KERNEL, which is
+unmovable.
+
+Adapted from the cond_accept_memory() change in "mm/page_alloc: allow
+lower-order unaccepted_pages" by Kevin Loughlin, not in mainline, which
+accepts for every migratetype:
+https://lore.kernel.org/lkml/20261027025616.1632690-8-kevinloughlin@google.com/
+Drop this patch once the guest kernel includes an equivalent fix.
+
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -318,7 +318,7 @@
+ 
+ static bool page_contains_unaccepted(struct page *page, unsigned int order);
+ static bool cond_accept_memory(struct zone *zone, unsigned int order,
+-			       int alloc_flags);
++			       int alloc_flags, bool force);
+ static bool __free_unaccepted(struct page *page);
+ 
+ int page_group_by_mobility_disabled __read_mostly;
+@@ -3858,7 +3858,7 @@
+ 			continue;
+ 		}
+ 
+-		cond_accept_memory(zone, order, alloc_flags);
++		cond_accept_memory(zone, order, alloc_flags, false);
+ 
+ 		/*
+ 		 * Detect whether the number of free pages is below high
+@@ -3885,7 +3885,8 @@
+ 				       gfp_mask)) {
+ 			int ret;
+ 
+-			if (cond_accept_memory(zone, order, alloc_flags))
++			if (cond_accept_memory(zone, order, alloc_flags,
++					       ac->migratetype != MIGRATE_MOVABLE))
+ 				goto try_this_zone;
+ 
+ 			/*
+@@ -3938,7 +3939,8 @@
+ 
+ 			return page;
+ 		} else {
+-			if (cond_accept_memory(zone, order, alloc_flags))
++			if (cond_accept_memory(zone, order, alloc_flags,
++					       ac->migratetype != MIGRATE_MOVABLE))
+ 				goto try_this_zone;
+ 
+ 			/* Try again if zone has deferred pages */
+@@ -5176,7 +5178,7 @@
+ 			goto failed;
+ 		}
+ 
+-		cond_accept_memory(zone, 0, alloc_flags);
++		cond_accept_memory(zone, 0, alloc_flags, false);
+ retry_this_zone:
+ 		mark = wmark_pages(zone, alloc_flags & ALLOC_WMARK_MASK) + nr_pages;
+ 		if (zone_watermark_fast(zone, 0,  mark,
+@@ -5185,7 +5187,7 @@
+ 			break;
+ 		}
+ 
+-		if (cond_accept_memory(zone, 0, alloc_flags))
++		if (cond_accept_memory(zone, 0, alloc_flags, false))
+ 			goto retry_this_zone;
+ 
+ 		/* Try again if zone has deferred pages */
+@@ -7580,7 +7582,7 @@
+ }
+ 
+ static bool cond_accept_memory(struct zone *zone, unsigned int order,
+-			       int alloc_flags)
++			       int alloc_flags, bool force)
+ {
+ 	long to_accept, wmark;
+ 	bool ret = false;
+@@ -7607,6 +7609,13 @@
+ 		    (zone_page_state(zone, NR_FREE_PAGES) -
+ 		    __zone_watermark_unusable_free(zone, order, 0) -
+ 		    zone_page_state(zone, NR_UNACCEPTED));
++
++	/*
++	 * The watermark counts free pages, not contiguous ones. The caller
++	 * found no block of this order, so accept one even above it.
++	 */
++	if (force && to_accept < (1L << order))
++		to_accept = 1L << order;
+ 
+ 	while (to_accept > 0) {
+ 		if (!try_to_accept_memory_one(zone))
+@@ -7644,7 +7653,7 @@
+ }
+ 
+ static bool cond_accept_memory(struct zone *zone, unsigned int order,
+-			       int alloc_flags)
++			       int alloc_flags, bool force)
+ {
+ 	return false;
+ }
