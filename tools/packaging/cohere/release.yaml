@@ -49,7 +49,12 @@ guest:
   # The release's kernel_params, plus the agent serving attestation evidence
   # on 127.0.0.1:8006 and refusing to start without initdata. A drop-in
   # replaces the whole string.
-  kernel_params: "cgroup_no_v1=all pci=realloc pci=nocrs pci=assign-busses nvrc.smi.srs=1 agent.guest_components_rest_api=all agent.require_initdata=true"
+  #
+  # agent.cdh_api_timeout is in seconds. Kata's default, 50, is too short to set
+  # up a pod's encrypted disk when several guests start on one host. The runtime
+  # puts its own agent.cdh_api_timeout=50 earlier on the command line, and the
+  # agent uses the last one.
+  kernel_params: "cgroup_no_v1=all pci=realloc pci=nocrs pci=assign-busses nvrc.smi.srs=1 agent.guest_components_rest_api=all agent.require_initdata=true agent.cdh_api_timeout=300"
 
 # Which guests a pod may name in io.katacontainers.config.hypervisor.guest_digest.
 # kata-guest-fetch installs one only if its provenance shows this repository's
